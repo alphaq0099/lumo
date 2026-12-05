@@ -174,6 +174,8 @@ pub struct Lumo {
     update_auto: bool,
     update_rx: Option<std::sync::mpsc::Receiver<crate::update::Msg>>,
     update_state: UpdateState,
+    /// Exe path the new binary was written to (captured before the swap).
+    update_exe: Option<std::path::PathBuf>,
 
     /// Natural panel heights, measured in windowed mode, used to animate.
     top_full_h: f32,
@@ -299,6 +301,7 @@ impl Lumo {
             update_auto: Self::load_setting("update_check", 1.0) >= 0.5,
             update_rx: None,
             update_state: UpdateState::Idle,
+            update_exe: None,
             top_full_h: 88.0,
             status_full_h: 30.0,
             panel_open: false,
@@ -2912,9 +2915,10 @@ impl Lumo {
                 crate::update::Msg::Downloading { done: d, total } => {
                     self.update_state = UpdateState::Downloading { done: d, total };
                 }
-                crate::update::Msg::Ready => {
+                crate::update::Msg::Ready(exe) => {
                     done = true;
                     self.update_state = UpdateState::Ready;
+                    self.update_exe = Some(exe);
                     self.flash =
                         Some(("Update installed — restart lumo to apply".into(), Instant::now()));
                 }
@@ -2932,7 +2936,10 @@ impl Lumo {
 
     /// Swap in the new exe and relaunch.
     fn restart_into_update(&mut self, ctx: &egui::Context) {
-        if let Ok(exe) = std::env::current_exe() {
+        // Prefer the path the new binary was written to. current_exe() would
+        // resolve to the `.old` backup after the rename-swap (Linux).
+        let exe = self.update_exe.clone().or_else(|| std::env::current_exe().ok());
+        if let Some(exe) = exe {
             let _ = std::process::Command::new(exe).spawn();
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

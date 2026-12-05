@@ -38,8 +38,10 @@ pub enum Msg {
     Available { version: String, url: String, size: u64 },
     /// Download progress.
     Downloading { done: u64, total: u64 },
-    /// New binary is in place; restart to run it.
-    Ready,
+    /// New binary is in place; restart `exe` to run it. The path is captured
+    /// BEFORE the rename-swap: after it, current_exe() would follow the
+    /// rename to the `.old` file (Linux /proc/self/exe does exactly that).
+    Ready(std::path::PathBuf),
     Failed(String),
 }
 
@@ -172,9 +174,9 @@ pub fn extract_member(zip_bytes: &[u8], member: &str) -> anyhow::Result<Vec<u8>>
     anyhow::bail!("{member} not found in the downloaded zip")
 }
 
-/// Replace the running exe with `new_bytes` (rename-swap). Returns nothing;
-/// the caller offers a restart afterwards.
-pub fn swap_exe(new_bytes: &[u8]) -> anyhow::Result<()> {
+/// Replace the running exe with `new_bytes` (rename-swap). Returns the exe
+/// path that now holds the new binary.
+pub fn swap_exe(new_bytes: &[u8]) -> anyhow::Result<std::path::PathBuf> {
     let exe = std::env::current_exe().context("cannot locate the running exe")?;
     let fname = exe
         .file_name()
@@ -188,7 +190,7 @@ pub fn swap_exe(new_bytes: &[u8]) -> anyhow::Result<()> {
         .with_context(|| format!("could not move {}", exe.display()))?;
     std::fs::write(&exe, new_bytes)
         .with_context(|| format!("could not write {}", exe.display()))?;
-    Ok(())
+    Ok(exe)
 }
 
 /// Delete the `.old` backup left by a previous update (call at startup).
@@ -239,6 +241,9 @@ pub fn spawn_check(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>) {
 pub fn spawn_download(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>, url: String, size: u64) {
     let member = exe_member().to_string();
     std::thread::spawn(move || {
+        // Capture the launch path up front: swap_exe renames this file, and
+        // after that current_exe() would resolve to the `.old` backup.
+        let launch_exe = std::env::current_exe().ok();
         let send = |m: Msg, ctx: &egui::Context| {
             let _ = tx.send(m);
             ctx.request_repaint();
@@ -248,9 +253,14 @@ pub fn spawn_download(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>, url:
         };
         match download(&url, progress) {
             Ok(zip_bytes) => {
-                let r = extract_member(&zip_bytes, &member).and_then(|bin| swap_exe(&bin));
+                let r = extract_member(&zip_bytes, &member)
+                    .and_then(|bin| swap_exe(&bin))
+                    .map(|_| launch_exe.clone());
                 match r {
-                    Ok(()) => send(Msg::Ready, &ctx),
+                    Ok(exe) => match exe {
+                        Some(p) => send(Msg::Ready(p), &ctx),
+                        None => send(Msg::Failed("cannot locate the running exe".into()), &ctx),
+                    },
                     Err(e) => send(Msg::Failed(format!("{e:#}")), &ctx),
                 }
             }
@@ -270,10 +280,10 @@ mod tests {
         assert_eq!(parse_ver("V1.2.3-beta"), Some((1, 2, 3)));
         assert_eq!(parse_ver(" 0.4.0 "), Some((0, 4, 0)));
         assert_eq!(parse_ver("junk"), None);
-        assert!(is_newer("v0.3.1"));
-        assert!(is_newer("v1.0.0"));
-        assert!(!is_newer("v0.3.0"));
-        assert!(!is_newer("v0.2.9"));
+        // Relative to the build being tested, so version bumps don't break it.
+        assert!(is_newer("v99.0.0"));
+        assert!(!is_newer(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+        assert!(!is_newer("v0.0.1"));
     }
 
     const SAMPLE: &str = r#"
