@@ -190,6 +190,13 @@ pub fn swap_exe(new_bytes: &[u8]) -> anyhow::Result<std::path::PathBuf> {
         .with_context(|| format!("could not move {}", exe.display()))?;
     std::fs::write(&exe, new_bytes)
         .with_context(|| format!("could not write {}", exe.display()))?;
+    // fs::write creates 0644 — restore the executable bit (Unix only; a
+    // non-executable file would make the restart fail with EACCES).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+    }
     Ok(exe)
 }
 
