@@ -2940,7 +2940,10 @@ impl Lumo {
         // resolve to the `.old` backup after the rename-swap (Linux).
         let exe = self.update_exe.clone().or_else(|| std::env::current_exe().ok());
         if let Some(exe) = exe {
-            let _ = std::process::Command::new(exe).spawn();
+            // Reopen the same files: hand the original command line to the
+            // new process (a bare restart would show an empty window).
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            let _ = std::process::Command::new(exe).args(&args).spawn();
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
