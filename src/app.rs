@@ -169,6 +169,12 @@ pub struct Lumo {
     sort_mode: i32,
     /// Decode cache budget in MB.
     cache_mb: f32,
+    // --- updates ---
+    /// Setting: check GitHub for a newer release at launch.
+    update_auto: bool,
+    update_rx: Option<std::sync::mpsc::Receiver<crate::update::Msg>>,
+    update_state: UpdateState,
+
     /// Natural panel heights, measured in windowed mode, used to animate.
     top_full_h: f32,
     status_full_h: f32,
@@ -182,6 +188,18 @@ pub struct Lumo {
     flash: Option<(String, Instant)>,
     /// Window has been fitted to the monitor at least once.
     mon_clamped: bool,
+}
+
+/// Progress of the update check / download, shown in the ⚙ menu.
+#[derive(Clone, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Latest,
+    Available { version: String, url: String, size: u64 },
+    Downloading { done: u64, total: u64 },
+    Ready,
+    Failed(String),
 }
 
 enum Prepared {
@@ -278,6 +296,9 @@ impl Lumo {
             jpeg_q: Self::load_setting("jpeg_q", 92.0).clamp(1.0, 100.0),
             sort_mode: Self::load_setting("sort_mode", 0.0).round() as i32,
             cache_mb: Self::load_setting("cache_mb", 128.0).clamp(16.0, 2048.0),
+            update_auto: Self::load_setting("update_check", 1.0) >= 0.5,
+            update_rx: None,
+            update_state: UpdateState::Idle,
             top_full_h: 88.0,
             status_full_h: 30.0,
             panel_open: false,
@@ -441,7 +462,7 @@ impl Lumo {
              slide_secs = {:.1}\nslide_loop = {}\ntheme_light = {}\nview_bg = {}\nsmooth_scale = {}\n\
              hide_cursor_secs = {:.1}\nremember_win = {}\nstart_fs = {}\nreopen_last = {}\n\
              win_x = {:.0}\nwin_y = {:.0}\nwin_w = {:.0}\nwin_h = {:.0}\n\
-             jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\n",
+             jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\nupdate_check = {}\n",
             self.wheel_zoom_pct.round(),
             if self.low_memory { 1 } else { 0 },
             self.chrome_hide_secs.clamp(0.0, 10.0),
@@ -467,6 +488,7 @@ impl Lumo {
             self.jpeg_q.clamp(1.0, 100.0).round(),
             self.sort_mode.clamp(0, 4),
             self.cache_mb.clamp(16.0, 2048.0).round(),
+            if self.update_auto { 1 } else { 0 },
         );
         let _ = std::fs::write(&path, txt);
     }
@@ -1778,6 +1800,110 @@ impl Lumo {
                                             .size(11.0),
                                     );
                                 });
+                                ui.collapsing("Updates", |ui| {
+                                    let ac = ui.checkbox(
+                                        &mut self.update_auto,
+                                        "Check for updates at launch",
+                                    );
+                                    if ac.changed() {
+                                        self.save_settings();
+                                    }
+                                    ac.on_hover_text(
+                                        "Quietly asks GitHub whether a newer lumo release exists.\
+                                         \nNothing is downloaded without your click.",
+                                    );
+                                    ui.separator();
+                                    ui.label(format!(
+                                        "This build: v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ));
+                                    match self.update_state.clone() {
+                                        UpdateState::Idle => {
+                                            if ui.button("Check for updates").clicked() {
+                                                self.start_update_check(ui.ctx());
+                                            }
+                                        }
+                                        UpdateState::Checking => {
+                                            ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label("Checking…");
+                                            });
+                                        }
+                                        UpdateState::Latest => {
+                                            ui.label("You have the latest version ✓");
+                                            if ui.button("Check again").clicked() {
+                                                self.start_update_check(ui.ctx());
+                                            }
+                                        }
+                                        UpdateState::Available { version, url, size } => {
+                                            if url.is_empty() {
+                                                ui.label(format!(
+                                                    "Update {version} is available (no {} build — install it manually).",
+                                                    crate::update::asset_name()
+                                                ));
+                                                if ui.button("Open the releases page").clicked() {
+                                                    crate::update::open_releases_page();
+                                                }
+                                            } else {
+                                                ui.label(format!(
+                                                    "Update {} available ({:.1} MB)",
+                                                    version,
+                                                    size as f32 / 1024.0 / 1024.0
+                                                ));
+                                                if ui
+                                                    .button(format!("Download & install {version}"))
+                                                    .clicked()
+                                                {
+                                                    self.start_update_download(
+                                                        ui.ctx(),
+                                                        url,
+                                                        size,
+                                                    );
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Replaces lumo.exe in place; you then restart lumo.",
+                                                    )
+                                                    .weak()
+                                                    .size(11.0),
+                                                );
+                                            }
+                                        }
+                                        UpdateState::Downloading { done, total } => {
+                                            let frac = if total > 0 {
+                                                done as f32 / total as f32
+                                            } else {
+                                                0.0
+                                            };
+                                            ui.add(
+                                                egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                                                    .show_percentage(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new("Downloading update…")
+                                                    .weak()
+                                                    .size(11.0),
+                                            );
+                                        }
+                                        UpdateState::Ready => {
+                                            ui.label("Update installed ✓");
+                                            ui.label(
+                                                egui::RichText::new("Restart lumo to run the new version.")
+                                                    .weak()
+                                                    .size(11.0),
+                                            );
+                                            if ui.button("Restart now").clicked() {
+                                                self.restart_into_update(ui.ctx());
+                                            }
+                                        }
+                                        UpdateState::Failed(e) => {
+                                            ui.colored_label(egui::Color32::LIGHT_RED, format!("Update failed: {e}"));
+                                            if ui.button("Try again").clicked() {
+                                                self.update_state = UpdateState::Idle;
+                                            }
+                                        }
+                                    }
+                                });
                             });
                             ui.separator();
                             ui.label(
@@ -2735,6 +2861,83 @@ enum Action {
 
 impl Lumo {
     /// Capture the window rect and save settings + session once on close.
+    // ------------------------------------------------------- updates
+
+    /// Kick off a "is there a newer release?" check on a worker thread.
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        crate::update::spawn_check(ctx.clone(), tx);
+    }
+
+    /// Start downloading + installing the offered version.
+    fn start_update_download(&mut self, ctx: &egui::Context, url: String, size: u64) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_state = UpdateState::Downloading { done: 0, total: size };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        crate::update::spawn_download(ctx.clone(), tx, url, size);
+    }
+
+    /// Consume finished worker messages.
+    fn poll_update(&mut self) {
+        let Some(rx) = self.update_rx.take() else { return };
+        // Terminal message arrived? (Downloading progress is not terminal —
+        // more progress messages follow.)
+        let mut done = false;
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                crate::update::Msg::Latest => {
+                    done = true;
+                    self.update_state = UpdateState::Latest;
+                }
+                crate::update::Msg::Available { version, url, size } => {
+                    done = true;
+                    self.update_state = UpdateState::Available {
+                        version: version.clone(),
+                        url,
+                        size,
+                    };
+                    self.flash = Some((
+                        format!("Update {version} available — open ⚙ → Updates to install"),
+                        Instant::now(),
+                    ));
+                }
+                crate::update::Msg::Downloading { done: d, total } => {
+                    self.update_state = UpdateState::Downloading { done: d, total };
+                }
+                crate::update::Msg::Ready => {
+                    done = true;
+                    self.update_state = UpdateState::Ready;
+                    self.flash =
+                        Some(("Update installed — restart lumo to apply".into(), Instant::now()));
+                }
+                crate::update::Msg::Failed(e) => {
+                    done = true;
+                    self.update_state = UpdateState::Failed(e);
+                }
+            }
+        }
+        if !done {
+            // Worker still running — keep the receiver for the next frames.
+            self.update_rx = Some(rx);
+        }
+    }
+
+    /// Swap in the new exe and relaunch.
+    fn restart_into_update(&mut self, ctx: &egui::Context) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn save_on_exit(&mut self, ctx: &egui::Context) {
         if self.exit_saved {
             return;
@@ -2792,11 +2995,15 @@ impl eframe::App for Lumo {
         // One-time startup: theme, remembered window, launch state.
         if !self.startup_done {
             self.startup_done = true;
+            crate::update::cleanup_backup();
             ctx.set_theme(if self.theme_light {
                 egui::ThemePreference::Light
             } else {
                 egui::ThemePreference::Dark
             });
+            if self.update_auto {
+                self.start_update_check(ctx);
+            }
             if self.start_fs && !self.fullscreen {
                 self.do_action(ctx, Action::Fullscreen);
             }
@@ -2812,6 +3019,7 @@ impl eframe::App for Lumo {
         self.trim_cache();
         self.clamp_to_monitor(ctx);
         self.slideshow_tick(ctx);
+        self.poll_update();
 
         // expire old toasts while hidden
         if let Some((_, t)) = self.toast.clone() {

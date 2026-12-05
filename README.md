@@ -94,6 +94,15 @@ fullscreen · reopen the last files when launched without arguments · JPEG
 save quality (1–100) · sort order for opened files (selection order, name
 A→Z / Z→A natural so `img2` sorts before `img10`, newest or oldest first).
 
+**Updates** — "check for updates at launch" (on by default): lumo quietly
+asks GitHub whether a newer release exists and tells you in the status bar;
+nothing is downloaded without your click. In the same section you can check
+manually and, when an update is available, **Download & install** — it
+replaces `lumo.exe` in place (the running exe is renamed to `lumo.exe.old`,
+the new one written in its place — no admin rights, no installer) and offers
+**Restart now**. The `.old` backup is cleaned up on the next launch. If you
+prefer to look first, there's an "Open the releases page" shortcut.
+
 ## PDF (and EPUB) notes
 
 PDF rendering uses the `pdfium` dynamic library (optional `pdf` feature, on by

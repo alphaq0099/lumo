@@ -17,6 +17,7 @@ mod edit;
 mod icons;
 mod pdf;
 mod save;
+mod update;
 
 use doc::Document;
 use std::path::PathBuf;
