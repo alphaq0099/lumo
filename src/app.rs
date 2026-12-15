@@ -98,6 +98,9 @@ pub struct Lumo {
     zoom: Zoom,
     pan: Vec2,
     zoom_anim: Option<ZoomAnim>,
+    /// When the big zoom-percentage overlay was last triggered (it fades
+    /// out after a moment).
+    zoom_flash: Option<Instant>,
     wheel_zoom_pct: f32, // how much one wheel notch zooms, in %
     /// Drop decoded pages as soon as you leave them (see ⚙ menu).
     low_memory: bool,
@@ -262,6 +265,7 @@ impl Lumo {
             zoom: Zoom::Fit,
             pan: Vec2::ZERO,
             zoom_anim: None,
+            zoom_flash: None,
             wheel_zoom_pct: Self::load_setting("wheel_zoom_pct", 13.0)
                 .clamp(1.0, 80.0),
             low_memory: Self::load_setting("low_memory", 0.0) >= 0.5,
@@ -356,6 +360,7 @@ impl Lumo {
         self.zoom = Zoom::Fit;
         self.pan = Vec2::ZERO;
         self.zoom_anim = None;
+        self.zoom_flash = Some(Instant::now());
         self.crop_mode = false;
         self.crop_start = None;
         self.crop_rect = None;
@@ -368,6 +373,7 @@ impl Lumo {
     fn enter_zoom100(&mut self, ctx: &egui::Context) {
         self.zoom = Zoom::Scale(1.0);
         self.zoom_anim = None;
+        self.zoom_flash = Some(Instant::now());
         let avail = self.last_avail;
         if let Some(px) = self.best_texture_size(ctx) {
             self.pan = (avail.size() - Vec2::new(px.x, px.y)) / 2.0;
@@ -1237,6 +1243,7 @@ impl Lumo {
             Zoom::Scale(s) => s,
         };
         let s = (new_scale * factor).clamp(0.02, 40.0);
+        self.zoom_flash = Some(Instant::now());
         if s <= fit * 1.02 {
             self.zoom = Zoom::Fit;
             self.pan = Vec2::ZERO;
@@ -2506,6 +2513,66 @@ impl Lumo {
                     self.crop_start = None;
                     self.crop_rect = None;
                 }
+
+                // ---- zoom percentage overlay: big and bold at the bottom,
+                //      low opacity, gone after a moment so it never gets in
+                //      the way.
+                if !self.crop_mode {
+                    if let Some(t) = self.zoom_flash {
+                        const HOLD: f32 = 0.85;
+                        const FADE: f32 = 0.55;
+                        let el = t.elapsed().as_secs_f32();
+                        if el >= HOLD + FADE {
+                            self.zoom_flash = None;
+                        } else {
+                            let vis = if el < HOLD {
+                                1.0
+                            } else {
+                                1.0 - (el - HOLD) / FADE
+                            };
+                            let text = match self.zoom {
+                                Zoom::Fit => "fit".to_string(),
+                                Zoom::Scale(s) => {
+                                    format!("{}%", (s * 100.0).round() as i32)
+                                }
+                            };
+                            let size = (avail.height() * 0.16).clamp(40.0, 170.0);
+                            let alpha =
+                                (vis.clamp(0.0, 1.0) * 0.40 * 255.0) as u8;
+                            let color = if self.theme_light {
+                                Color32::from_black_alpha(alpha)
+                            } else {
+                                Color32::from_white_alpha(alpha)
+                            };
+                            let pos =
+                                Pos2::new(avail.center().x, avail.max.y - 16.0);
+                            let font = egui::FontId::new(
+                                size,
+                                egui::FontFamily::Proportional,
+                            );
+                            let painter = ui.painter();
+                            // egui's default font has no bold face: fake the
+                            // weight by drawing the glyphs with a small offset.
+                            let off = (size * 0.016).max(1.0);
+                            for d in [
+                                Vec2::new(0.0, 0.0),
+                                Vec2::new(off, 0.0),
+                                Vec2::new(-off, 0.0),
+                                Vec2::new(0.0, off * 0.5),
+                                Vec2::new(0.0, -off * 0.5),
+                            ] {
+                                painter.text(
+                                    pos + d,
+                                    Align2::CENTER_BOTTOM,
+                                    &text,
+                                    font.clone(),
+                                    color,
+                                );
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                }
                 let _ = key;
             }
         }
@@ -2725,6 +2792,7 @@ impl Lumo {
         let pct = self.wheel_zoom_pct.clamp(1.0, 80.0);
         let factor = (wheel_lines * (1.0 + pct / 100.0).ln()).exp().clamp(0.80, 1.30);
         let new = (old_scale * factor).clamp(0.02, 40.0);
+        self.zoom_flash = Some(Instant::now());
 
         // Anchor point is always computed from the *target* values below.
         let origin = self.view_origin(avail, ctx);

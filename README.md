@@ -87,7 +87,8 @@ start/stop with `S` or the View menu, `Esc` stops.
 
 **Look** — light theme · view background color (the area around the image) ·
 smooth (antialiased) vs pixelated scaling (pixelated keeps manga text crisp
-at high zoom).
+at high zoom) · a big, soft zoom-percentage fades in at the bottom of the
+image whenever you zoom, then disappears.
 
 **Startup & files** — remember window size and position · start in
 fullscreen · reopen the last files when launched without arguments · JPEG
