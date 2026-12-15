@@ -2969,7 +2969,7 @@ impl Lumo {
                         size,
                     };
                     self.flash = Some((
-                        format!("Update {version} available — open ⚙ → Updates to install"),
+                        format!("Update {version} available — click Install update in the status bar"),
                         Instant::now(),
                     ));
                 }
