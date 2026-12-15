@@ -1517,12 +1517,16 @@ impl Lumo {
             let info_left = ui.cursor().min.x;
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::containers::menu::MenuButton::new("⚙")
-                        .config(
-                            egui::containers::menu::MenuConfig::default()
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                        )
-                        .ui(ui, |ui| {
+                    // Gear: a vector icon centered like the toolbar icons
+                    // (the text glyph "⚙" sits differently in every font).
+                    let gear = egui::containers::menu::MenuButton::from_button(
+                        egui::Button::new(" ").min_size(egui::vec2(24.0, 22.0)),
+                    )
+                    .config(
+                        egui::containers::menu::MenuConfig::default()
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                    )
+                    .ui(ui, |ui| {
                             // Stays open while you click inside, so every
                             // option can be changed in one visit.
                             egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
@@ -1955,6 +1959,15 @@ impl Lumo {
                                 .size(12.0),
                             );
                         });
+
+                    // Paint the gear centered in its button.
+                    let gr = gear.0.rect;
+                    let gf = if gear.0.hovered() {
+                        ui.visuals().widgets.hovered.fg_stroke.color
+                    } else {
+                        ui.visuals().widgets.inactive.fg_stroke.color
+                    };
+                    icons::paint(ui.painter(), gr.shrink(3.0), icons::Icon::Gear, gf);
                 });
 
                 info_left

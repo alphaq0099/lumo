@@ -13,6 +13,7 @@ pub enum Icon {
     FlipV,
     Crop,
     Undo,
+    Gear,
     Open,
     Save,
 }
@@ -119,20 +120,40 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ));
         }
         Icon::Undo => {
-            // curved arrow sweeping back over the top, head pointing left
-            let n = 22;
-            let a0 = std::f32::consts::PI * 0.05;
-            let a1 = std::f32::consts::PI * 0.95;
+            // "Return" arrow: a horizontal shaft with a big left-pointing
+            // head, whose tail hooks up and back to the right. Built from a
+            // straight segment + a quarter arc (centered at 0.15/0.55), then
+            // shifted so the whole glyph is optically centered in the box —
+            // the old arch sat in the top half and its head was too small to
+            // read at button size.
+            const DX: f32 = 0.16;
+            const DY: f32 = -0.17;
+            // shaft
+            p.add(Shape::line(
+                vec![g.pt(-0.60 + DX, 0.10 + DY), g.pt(0.15 + DX, 0.10 + DY)],
+                Stroke::new(w * 0.95, color),
+            ));
+            // hook: arc of radius 0.45 about (0.15, 0.55), from 12 o'clock
+            // (where the shaft ends) clockwise round to 3 o'clock.
+            let n = 16;
             let pts: Vec<Pos2> = (0..=n)
                 .map(|i| {
-                    let a = a0 + (a1 - a0) * (i as f32 / n as f32);
-                    let wob = 1.0 - 0.28 * (a - std::f32::consts::FRAC_PI_2).cos().abs();
-                    g.pt(0.62 * a.cos(), -1.55 * 0.55 * wob * a.sin())
+                    let a = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::FRAC_PI_2 * (i as f32 / n as f32);
+                    g.pt(
+                        0.15 + DX + 0.45 * a.cos(),
+                        0.55 + DY + 0.45 * a.sin(),
+                    )
                 })
                 .collect();
-            p.add(Shape::line(pts, stroke));
+            p.add(Shape::line(pts, Stroke::new(w * 0.95, color)));
+            // head
             p.add(Shape::convex_polygon(
-                vec![g.pt(-0.78, -0.28), g.pt(-0.30, -0.62), g.pt(-0.30, -0.10)],
+                vec![
+                    g.pt(-0.94 + DX, 0.10 + DY),
+                    g.pt(-0.52 + DX, -0.16 + DY),
+                    g.pt(-0.52 + DX, 0.36 + DY),
+                ],
                 color,
                 Stroke::NONE,
             ));
@@ -148,6 +169,32 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ];
             pts.push(pts[0]);
             p.add(Shape::line(pts, stroke));
+        }
+        Icon::Gear => {
+            // Ring + eight teeth; drawn as vectors so the glyph is
+            // centered identically everywhere (a text "⚙" has different
+            // metrics in every fallback font).
+            let n = 32;
+            let ring: Vec<Pos2> = (0..=n)
+                .map(|i| {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                    g.pt(0.50 * a.cos(), 0.50 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(ring, Stroke::new(w * 0.95, color)));
+            for k in 0..8 {
+                let a = k as f32 / 8.0 * std::f32::consts::TAU
+                    + std::f32::consts::TAU / 16.0;
+                let (c, s) = (a.cos(), a.sin());
+                let tooth = vec![
+                    g.pt(0.48 * c - 0.20 * s, 0.48 * s + 0.20 * c),
+                    g.pt(0.88 * c - 0.15 * s, 0.88 * s + 0.15 * c),
+                    g.pt(0.88 * c + 0.15 * s, 0.88 * s - 0.15 * c),
+                    g.pt(0.48 * c + 0.20 * s, 0.48 * s - 0.20 * c),
+                ];
+                p.add(Shape::convex_polygon(tooth, color, Stroke::NONE));
+            }
+            // Center stays empty (the ring already reads as a hole).
         }
         Icon::Save => {
             p.add(Shape::line(
