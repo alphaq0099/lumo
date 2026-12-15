@@ -95,13 +95,15 @@ save quality (1–100) · sort order for opened files (selection order, name
 A→Z / Z→A natural so `img2` sorts before `img10`, newest or oldest first).
 
 **Updates** — "check for updates at launch" (on by default): lumo quietly
-asks GitHub whether a newer release exists and tells you in the status bar;
-nothing is downloaded without your click. In the same section you can check
-manually and, when an update is available, **Download & install** — it
-replaces `lumo.exe` in place (the running exe is renamed to `lumo.exe.old`,
-the new one written in its place — no admin rights, no installer) and offers
-**Restart now**. The `.old` backup is cleaned up on the next launch. If you
-prefer to look first, there's an "Open the releases page" shortcut.
+asks GitHub whether a newer release exists; when one does, a **⬆ Install
+update** button appears right in the status bar (no menu needed) — one click
+downloads it with a progress bar, then **⟳ Restart to update** relaunches the
+new version with your files still open. Nothing is downloaded until you
+click. There's also *File → Check for updates…* and the same controls in
+this section, with an "Open the releases page" shortcut if you prefer. The
+install replaces `lumo.exe` in place (the running exe is renamed to
+`lumo.exe.old`, the new one written in its place — no admin rights, no
+installer); the `.old` backup is cleaned up on the next launch.
 
 ## PDF (and EPUB) notes
 

@@ -1213,6 +1213,10 @@ impl Lumo {
                     self.flash = Some(("Slideshow off".into(), Instant::now()));
                 }
             }
+            Action::CheckUpdates => {
+                self.start_update_check(ctx);
+                self.flash = Some(("Checking for updates…".into(), Instant::now()));
+            }
             Action::Exit => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1472,6 +1476,8 @@ impl Lumo {
                     act(ui, Action::Save);
                     act(ui, Action::SaveAs);
                     act(ui, Action::Copy);
+                    ui.separator();
+                    act(ui, Action::CheckUpdates);
                     ui.separator();
                     act(ui, Action::Exit);
                 });
@@ -2052,6 +2058,7 @@ impl Lumo {
             Action::Panel => "Adjust panel  (P)",
             Action::Fullscreen => "Fullscreen  (F11)",
             Action::Slideshow => "Slideshow  (S)",
+            Action::CheckUpdates => "Check for updates…",
             Action::RotateL => "Rotate left  (Ctrl+L)",
             Action::RotateR => "Rotate right  (Ctrl+R)",
             Action::FlipH => "Flip horizontal  (Ctrl+H)",
@@ -2199,6 +2206,55 @@ impl Lumo {
                 };
                 let _ = location;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Updater chip: the whole update flow is one click away,
+                    // no need to open the gear menu.
+                    match self.update_state.clone() {
+                        UpdateState::Available { version, url, size } => {
+                            if url.is_empty() {
+                                if ui
+                                    .button(format!("⬆ Update {version}"))
+                                    .on_hover_text("No build for this platform — opens the releases page")
+                                    .clicked()
+                                {
+                                    crate::update::open_releases_page();
+                                }
+                            } else if ui
+                                .button(
+                                    egui::RichText::new(format!("⬆ Install update {version}"))
+                                        .strong(),
+                                )
+                                .on_hover_text(format!(
+                                    "Download {:.1} MB and replace lumo in place — then restart",
+                                    size as f32 / 1024.0 / 1024.0
+                                ))
+                                .clicked()
+                            {
+                                self.start_update_download(ui.ctx(), url, size);
+                            }
+                        }
+                        UpdateState::Downloading { done, total } => {
+                            let frac = if total > 0 {
+                                done as f32 / total as f32
+                            } else {
+                                0.0
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                                    .desired_width(120.0)
+                                    .show_percentage(),
+                            );
+                        }
+                        UpdateState::Ready => {
+                            if ui
+                                .button(egui::RichText::new("⟳ Restart to update").strong())
+                                .on_hover_text("The new version is installed — restart to run it")
+                                .clicked()
+                            {
+                                self.restart_into_update(ui.ctx());
+                            }
+                        }
+                        _ => {}
+                    }
                     // Lazy mutable state cleanup
                     if let Some((m, t)) = self.flash.clone() {
                         if t.elapsed().as_secs_f32() < 3.0 {
@@ -2859,6 +2915,7 @@ enum Action {
     Panel,
     Fullscreen,
     Slideshow,
+    CheckUpdates,
     Exit,
 }
 
@@ -2899,6 +2956,10 @@ impl Lumo {
                 crate::update::Msg::Latest => {
                     done = true;
                     self.update_state = UpdateState::Latest;
+                    self.flash = Some((
+                        format!("You're up to date (v{})", env!("CARGO_PKG_VERSION")),
+                        Instant::now(),
+                    ));
                 }
                 crate::update::Msg::Available { version, url, size } => {
                     done = true;
