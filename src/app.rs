@@ -101,6 +101,8 @@ pub struct Lumo {
     /// When the big zoom-percentage overlay was last triggered (it fades
     /// out after a moment).
     zoom_flash: Option<Instant>,
+    /// Zoom-overlay text size as % of its base size (⚙ → Look).
+    zoom_overlay_size: f32,
     wheel_zoom_pct: f32, // how much one wheel notch zooms, in %
     /// Drop decoded pages as soon as you leave them (see ⚙ menu).
     low_memory: bool,
@@ -266,6 +268,8 @@ impl Lumo {
             pan: Vec2::ZERO,
             zoom_anim: None,
             zoom_flash: None,
+            zoom_overlay_size: Self::load_setting("zoom_overlay_size", 70.0)
+                .clamp(30.0, 150.0),
             wheel_zoom_pct: Self::load_setting("wheel_zoom_pct", 13.0)
                 .clamp(1.0, 80.0),
             low_memory: Self::load_setting("low_memory", 0.0) >= 0.5,
@@ -471,7 +475,7 @@ impl Lumo {
              slide_secs = {:.1}\nslide_loop = {}\ntheme_light = {}\nview_bg = {}\nsmooth_scale = {}\n\
              hide_cursor_secs = {:.1}\nremember_win = {}\nstart_fs = {}\nreopen_last = {}\n\
              win_x = {:.0}\nwin_y = {:.0}\nwin_w = {:.0}\nwin_h = {:.0}\n\
-             jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\nupdate_check = {}\n",
+             jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\nupdate_check = {}\nzoom_overlay_size = {:.0}\n",
             self.wheel_zoom_pct.round(),
             if self.low_memory { 1 } else { 0 },
             self.chrome_hide_secs.clamp(0.0, 10.0),
@@ -498,6 +502,7 @@ impl Lumo {
             self.sort_mode.clamp(0, 4),
             self.cache_mb.clamp(16.0, 2048.0).round(),
             if self.update_auto { 1 } else { 0 },
+            self.zoom_overlay_size.clamp(30.0, 150.0).round(),
         );
         let _ = std::fs::write(&path, txt);
     }
@@ -1753,6 +1758,25 @@ impl Lumo {
                                         "On: soft, smooth rendering.\n\
                                          Off: pixelated 1:1 pixels — crisp for manga text at high zoom.",
                                     );
+                                    ui.label(
+                                        egui::RichText::new("Zoom overlay size").weak().size(12.0),
+                                    );
+                                    let zs = ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.zoom_overlay_size)
+                                                .speed(2.0)
+                                                .range(30.0..=150.0)
+                                                .suffix("%"),
+                                        )
+                                        .on_hover_text(
+                                            "Size of the big zoom-percentage number that appears\n\
+                                             at the bottom of the image while you zoom.\n\
+                                             Drag sideways to change.",
+                                        );
+                                    if zs.changed() {
+                                        self.save_settings();
+                                        self.zoom_flash = Some(Instant::now());
+                                    }
                                 });
                                 ui.collapsing("Startup & files", |ui| {
                                     let rw = ui.checkbox(
@@ -2412,11 +2436,17 @@ impl Lumo {
                 // Gate on the pointer being over the image rect, NOT on
                 // `resp.hovered()`: on Windows the later-registered edge-arrow
                 // click zones can invalidate the response hover, which made
-                // the wheel dead.
-                let over_img = ctx
-                    .input(|i| i.pointer.hover_pos())
-                    .is_some_and(|p| avail.contains(p));
-                if over_img {
+                // the wheel dead. Also ignore the wheel while the pointer is
+                // over an overlay of ours (menu popup, fullscreen bars) —
+                // egui paints those on their own layer, so scrolling the ⚙
+                // menu used to zoom the image behind it.
+                let pointer = ctx.input(|i| i.pointer.hover_pos());
+                let over_img = pointer.is_some_and(|p| avail.contains(p));
+                let over_overlay = pointer.is_some_and(|p| {
+                    ctx.layer_id_at(p)
+                        .is_some_and(|l| l != egui::LayerId::background())
+                }) || ctx.any_popup_open();
+                if over_img && !over_overlay {
                     // Sum the raw wheel events of this frame, normalized to lines.
                     // (egui's smooth_scroll_delta keeps decaying for several
                     // frames after the wheel stops, which made zoom erratic.)
@@ -2536,7 +2566,9 @@ impl Lumo {
                                     format!("{}%", (s * 100.0).round() as i32)
                                 }
                             };
-                            let size = (avail.height() * 0.16).clamp(40.0, 170.0);
+                            let size = ((avail.height() * 0.10).clamp(22.0, 100.0)
+                                * (self.zoom_overlay_size.clamp(30.0, 150.0) / 100.0))
+                                .clamp(14.0, 160.0);
                             let alpha =
                                 (vis.clamp(0.0, 1.0) * 0.40 * 255.0) as u8;
                             let color = if self.theme_light {
