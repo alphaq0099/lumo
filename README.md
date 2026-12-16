@@ -77,7 +77,9 @@ covering the on-screen size — so a 4096×4096 photo costs ~1 MB of texture
 instead of 67 MB. Zoom to 1:1 (or edit) and the full-resolution texture is
 uploaded; zoom back out and the preview replaces it again. Multi-page
 prefetching is bounded by the RAM-cache setting; **low-memory mode** drops
-even the textures of pages you leave.
+even the textures of pages you leave. After that work settles, the window is
+truly idle — focused or not, it paints no frames and runs no background
+decodes until you interact.
 
 Release builds are shipped uncompressed (not UPX-packed): UPX saves disk space
 but its stub expands the whole executable into private memory at launch, which

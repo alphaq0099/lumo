@@ -63,21 +63,26 @@ impl Entry {
         }
     }
 
-    /// Rough resident cost: the decoded pixels (if still held) plus the GPU
-    /// texture copy (if uploaded).
+    /// Rough resident cost: the decoded pixels (if still held), the edited
+    /// copy (if cached) and the GPU texture (at its *uploaded* size — a
+    /// preview is far smaller than the source image).
     fn approx_bytes(&self) -> usize {
-        let Some((w, h)) = self.dims else {
-            return 0;
-        };
-        let px = (w as usize) * (h as usize) * 4;
-        let mut b = 0;
-        if self.original.is_some() {
-            b += px;
+        let bytes = |w: u32, h: u32| (w as usize) * (h as usize) * 4;
+        let mut b = 64;
+        if let Some((w, h)) = self.dims {
+            if self.original.is_some() {
+                b += bytes(w, h);
+            }
         }
-        if self.texture.is_some() {
-            b += px;
+        if let Some((_, img)) = self.edited.as_ref() {
+            b += bytes(img.width(), img.height());
         }
-        b + 64
+        if let Some((w, h)) = self.tex_dims {
+            if self.texture.is_some() {
+                b += bytes(w, h);
+            }
+        }
+        b
     }
 }
 
@@ -164,6 +169,10 @@ pub struct Lumo {
     cache: HashMap<PageKey, Entry>,
     cache_order: Vec<PageKey>,
     cache_bytes: usize,
+    /// Pages dropped by the cache cap. Prefetching them again would just
+    /// decode them into an immediate eviction, so skip them until the page
+    /// changes (or the cache setting is adjusted).
+    prefetch_blocked: HashSet<PageKey>,
 
     edits: HashMap<PageKey, Vec<EditOp>>,
     adjust: Adjust, // live-preview slider values
@@ -335,6 +344,7 @@ impl Lumo {
             cache: HashMap::new(),
             cache_order: Vec::new(),
             cache_bytes: 0,
+            prefetch_blocked: HashSet::new(),
             edits: HashMap::new(),
             adjust: Adjust::default(),
             zoom: Zoom::Fit,
@@ -411,6 +421,9 @@ impl Lumo {
 
     /// Cleanup when the shown page changes (keeps zoom when the setting says so).
     fn page_changed(&mut self) {
+        // A new page means new neighbours: pages the cache cap blocked for
+        // prefetching may be worth a fresh attempt now.
+        self.prefetch_blocked.clear();
         if self.remember_zoom {
             self.crop_mode = false;
             self.crop_start = None;
@@ -470,6 +483,11 @@ impl Lumo {
             if a.t >= 1.0 {
                 self.zoom_anim = None;
             }
+        }
+        // The animation needs frames to advance even while the zoom-percentage
+        // overlay is simply holding still.
+        if self.zoom_anim.is_some() {
+            ctx.request_repaint();
         }
     }
 
@@ -760,7 +778,7 @@ impl Lumo {
         }
 
         for (k, src) in wants {
-            if !self.cache.contains_key(&k) {
+            if !self.cache.contains_key(&k) && !self.prefetch_blocked.contains(&k) {
                 self.request(k, &src);
             }
         }
@@ -817,7 +835,7 @@ impl Lumo {
         self.cache_bytes = self.cache.values().map(|e| e.approx_bytes()).sum();
         let cap = (self.cache_mb.clamp(16.0, 2048.0) * 1024.0 * 1024.0) as usize;
         let cur = self.key();
-        while self.cache_bytes > cap && self.cache_order.len() > 3 {
+        while self.cache_bytes > cap && self.cache_order.len() > 1 {
             // Evict the entry furthest from the current page (LRU-ish), but
             // never the page on screen.
             let Some(idx) = self
@@ -828,13 +846,15 @@ impl Lumo {
                 .max_by_key(|(_, k)| {
                     let (d, p) = (k.0 as i64, k.1 as i64);
                     let (cd, cp) = (cur.0 as i64, cur.1 as i64);
-                    -((d - cd).abs() + (p - cp).abs())
+                    (d - cd).abs() + (p - cp).abs()
                 })
                 .map(|(i, _)| i)
             else {
                 break;
             };
             let k = self.cache_order.remove(idx);
+            // Don't let prefetch immediately re-decode what did not fit.
+            self.prefetch_blocked.insert(k);
             if let Some(e) = self.cache.remove(&k) {
                 self.cache_bytes = self.cache_bytes.saturating_sub(e.approx_bytes());
             }
@@ -1492,8 +1512,14 @@ impl Lumo {
                 let base = entry.dims.unwrap_or((1, 1));
                 let ew = entry.tex_dims.map(|d| d.0).unwrap_or(0);
                 let need_w = self.needed_tex_width(base, ctx);
-                let covers = ew > 0 && ew as f32 >= need_w * 0.999;
-                let wasteful = ew as f32 > need_w * 2.2;
+                // A texture can never be wider than the source, so cap the
+                // requirement at the source width. Without this, zooming past
+                // 1:1 (or a high-DPI fit) keeps asking for a texture that can
+                // never "cover" the need, re-decoding and re-uploading every
+                // frame.
+                let need = need_w.min(base.0.max(1) as f32);
+                let covers = ew > 0 && ew as f32 >= need * 0.999;
+                let wasteful = ew as f32 > need * 2.2;
                 let res_change =
                     ops.is_empty() && !self.panel_open && (!covers || wasteful);
                 let src = if !ops.is_empty() || self.panel_open || res_change {
@@ -1552,8 +1578,12 @@ impl Lumo {
             match entry.tex_dims {
                 None => Some(bucket),
                 Some((ew, _)) => {
-                    let covers = ew as f32 >= need_w * 0.999;
-                    let wasteful = ew as f32 > need_w * 2.2;
+                    // The source width is the hard upper bound (see the
+                    // re-decode branch above): at zoom ≥ 1:1 the full-res
+                    // texture already covers every request.
+                    let need = need_w.min(base.0.max(1) as f32);
+                    let covers = ew as f32 >= need * 0.999;
+                    let wasteful = ew as f32 > need * 2.2;
                     if !covers || wasteful {
                         Some(bucket)
                     } else {
@@ -1810,6 +1840,7 @@ impl Lumo {
                                     });
                                     let lm = ui.checkbox(&mut self.low_memory, "Low memory mode");
                                     if lm.changed() {
+                                        self.prefetch_blocked.clear();
                                         self.save_settings();
                                     }
                                     lm.on_hover_text(
@@ -1832,6 +1863,7 @@ impl Lumo {
                                                  RAM, more re-decoding when you flip back.",
                                             );
                                         if cm.changed() {
+                                            self.prefetch_blocked.clear();
                                             self.save_settings();
                                         }
                                     });
@@ -2818,7 +2850,21 @@ impl Lumo {
                                     color,
                                 );
                             }
-                            ctx.request_repaint();
+                            // Holding the overlay still needs no frames at
+                            // all; only wake up when the fade starts, and
+                            // step the fade at 30 fps instead of burning a
+                            // 60 fps redraw on a static image.
+                            if el < HOLD {
+                                ctx.request_repaint_after(
+                                    std::time::Duration::from_secs_f32(
+                                        (HOLD - el).max(0.005),
+                                    ),
+                                );
+                            } else {
+                                ctx.request_repaint_after(
+                                    std::time::Duration::from_secs_f32(1.0 / 30.0),
+                                );
+                            }
                         }
                     }
                 }
@@ -3518,8 +3564,10 @@ impl eframe::App for Lumo {
                 });
         }
 
-        // repaint while decode/edit work races us
-        if self.pending.contains(&self.key()) || !self.adjust.is_neutral() {
+        // Repaint while the current page's decode is in flight. (The live
+        // adjust sliders already repaint on input; keeping a permanent
+        // repaint loop whenever they are non-neutral burned 60 fps idle.)
+        if self.pending.contains(&self.key()) {
             ctx.request_repaint();
         }
     }
