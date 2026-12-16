@@ -701,23 +701,39 @@ impl Lumo {
                 .get(key.0)
                 .and_then(|d| d.pages.get(key.1))
                 .cloned();
-            let entry = match res {
+            let res = match res {
                 Ok(decode::DecodedImage { image }) => {
                     let dims = (image.width(), image.height());
-                    Entry {
-                        original: Some(Arc::new(image)),
+                    (Some(Arc::new(image)), dims, None)
+                }
+                Err(e) => (None, (0, 0), Some(format!("{e}"))),
+            };
+            if let Some(e) = self.cache.get_mut(&key) {
+                // Re-decode of a page we already had: keep the GPU texture
+                // on screen until the fresh pixels are uploaded.
+                e.original = res.0;
+                if res.1 .0 > 0 {
+                    e.dims = Some(res.1);
+                }
+                e.failed = res.2;
+                e.edited = None;
+                e.source = source;
+            } else {
+                let entry = match res {
+                    (Some(orig), dims, _) => Entry {
+                        original: Some(orig),
                         dims: Some(dims),
                         source,
                         ..Entry::empty()
-                    }
-                }
-                Err(e) => Entry {
-                    failed: Some(format!("{e}")),
-                    source,
-                    ..Entry::empty()
-                },
-            };
-            if self.cache.insert(key, entry).is_none() {
+                    },
+                    (_, _, Some(err)) => Entry {
+                        failed: Some(err),
+                        source,
+                        ..Entry::empty()
+                    },
+                    _ => unreachable!(),
+                };
+                self.cache.insert(key, entry);
                 self.cache_order.push(key);
             }
             self.evict();
@@ -892,7 +908,10 @@ impl Lumo {
         if let Some(e) = self.cache.get_mut(&key) {
             e.edited = None;
             e.tex_sig = None;
-            e.texture = None;
+            // Keep `texture` until the rebuilt one replaces it: if the decoded
+            // pixels were dropped to save RAM, the stale frame stays visible
+            // (no flash to a spinner) while the page is re-decoded in the
+            // background.
         }
     }
 
@@ -907,7 +926,6 @@ impl Lumo {
             if let Some(e) = self.cache.get_mut(&key) {
                 e.edited = None;
                 e.tex_sig = None;
-                e.texture = None;
             }
             if self.edits.get(&key).is_some_and(|l| l.is_empty()) {
                 self.edits.remove(&key);
@@ -934,14 +952,32 @@ impl Lumo {
             if let Some(e) = self.cache.get_mut(&key) {
                 e.edited = None;
                 e.tex_sig = None;
-                e.texture = None;
             }
         }
         self.adjust = Adjust::default();
     }
 
-    fn current_image(&self) -> Option<Arc<image::DynamicImage>> {
+    fn current_image(&mut self) -> Option<Arc<image::DynamicImage>> {
         let key = self.key();
+        let missing = self
+            .cache
+            .get(&key)
+            .is_some_and(|e| e.original.is_none());
+        if missing {
+            // Save / copy / edit want the real pixels: re-decode right now
+            // (the page's source is known). A single one-off decode is cheap
+            // compared to keeping every viewed page's pixels resident.
+            if let Some(src) = self.doc().and_then(|d| d.pages.get(self.cur_page)).cloned() {
+                if let Ok(img) = decode::decode_now(&src) {
+                    if let Some(e) = self.cache.get_mut(&key) {
+                        let dims = (img.width(), img.height());
+                        e.original = Some(Arc::new(img));
+                        e.dims = Some(dims);
+                        e.failed = None;
+                    }
+                }
+            }
+        }
         let e = self.cache.get(&key)?;
         let o = e.original.as_ref()?;
         let ops = self.effective_ops(key);
@@ -1360,17 +1396,21 @@ impl Lumo {
         let original = match entry.original.as_ref().map(Arc::clone) {
             Some(o) => Some(o),
             None => {
-                // The original was dropped to keep RAM down. Without edits we
-                // can show the cached texture as-is; with edits we re-decode.
-                if ops.is_empty() {
-                    if let Some(tex) = entry.texture.clone() {
-                        return Prepared::Ready {
-                            texture: tex,
-                            edited: false,
-                        };
+                // The decoded pixels were released to keep RAM low (only the
+                // GPU texture remains). Showing it needs nothing; editing,
+                // adjusting, or keeping the Adjust panel open re-decodes in
+                // the background, and the stale frame stays up until it lands.
+                let stale = entry.texture.clone();
+                if !ops.is_empty() || self.panel_open {
+                    if let Some(src) = entry.source.clone() {
+                        self.request(key, &src);
                     }
-                } else if let Some(src) = entry.source.clone() {
-                    self.request(key, &src);
+                }
+                if let Some(tex) = stale {
+                    return Prepared::Ready {
+                        texture: tex,
+                        edited: false,
+                    };
                 }
                 return Prepared::Loading;
             }
@@ -1415,6 +1455,15 @@ impl Lumo {
             );
             entry.texture = Some(tex);
             entry.tex_sig = Some(tex_sig);
+        }
+
+        // Only the GPU texture is needed to view the page. The full-res CPU
+        // copy is released and re-decoded on demand when an edit/save needs
+        // it, which roughly halves the memory per open image (matching other
+        // viewers that don't keep a second copy alive). While the Adjust
+        // panel is open we keep it so sliders stay live without re-decoding.
+        if ops.is_empty() && !self.panel_open && entry.source.is_some() {
+            entry.original = None;
         }
 
         Prepared::Ready {
@@ -2174,9 +2223,9 @@ impl Lumo {
             ui.heading("Resize");
             let mut w = 0;
             let mut h = 0;
-            if let Some(img) = self.current_image() {
-                w = img.width() as i32;
-                h = img.height() as i32;
+            if let Some((dw, dh)) = self.cache.get(&self.key()).and_then(|e| e.dims) {
+                w = dw as i32;
+                h = dh as i32;
             }
             ui.horizontal(|ui| {
                 ui.label("W");

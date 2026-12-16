@@ -15,6 +15,13 @@ pub enum Request {
 
 pub type Reply = (PageKey, anyhow::Result<DecodedImage>);
 
+/// Synchronous one-off decode (used to recover pixels that were released
+/// from RAM to save memory when an edit/save needs them right now).
+pub fn decode_now(source: &PageSource) -> anyhow::Result<image::DynamicImage> {
+    let mut zips = crate::archive::ZipPool::new();
+    decode_page(&mut zips, source).map(|d| d.image)
+}
+
 pub struct DecodedImage {
     pub image: DynamicImage,
 }

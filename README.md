@@ -67,6 +67,18 @@ to pan.
 Pages extracted from archives/PDFs cannot be overwritten in place; `Ctrl+S`
 refuses and points at `Save As`.
 
+## Memory footprint
+
+To keep RAM low, lumo releases the decoded pixel buffer as soon as a page is
+uploaded to the GPU, and re-decodes it on demand when you edit, save or copy.
+So a viewed image costs one copy (the texture) rather than two. Multi-page
+prefetching is bounded by the RAM-cache setting; **low-memory mode** drops
+even the textures of pages you leave.
+
+Release builds are shipped uncompressed (not UPX-packed): UPX saves disk space
+but its stub expands the whole executable into private memory at launch, which
+costs tens of MB of RAM on Windows.
+
 ## Settings (⚙ in the top bar)
 
 Everything is saved to the config file (`%APPDATA%\lumo\lumo.conf` on Windows,
