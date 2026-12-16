@@ -40,6 +40,9 @@ struct Entry {
     edited: Option<(String, Arc<image::DynamicImage>)>,
     texture: Option<Tex>,
     tex_sig: Option<String>,
+    /// Pixel size of the uploaded texture (may be a downscaled preview while
+    /// the image is displayed small; see `prepare`).
+    tex_dims: Option<(u32, u32)>,
     /// Decoded pixel dimensions, for memory accounting.
     dims: Option<(u32, u32)>,
     /// Where the pixels came from, so a dropped `original` can be re-decoded.
@@ -54,6 +57,7 @@ impl Entry {
             edited: None,
             texture: None,
             tex_sig: None,
+            tex_dims: None,
             dims: None,
             source: None,
         }
@@ -79,6 +83,75 @@ impl Entry {
 
 /// Soft ceiling for the decoded-page cache. Pages are cheap to re-decode from
 /// local files, so evict rather than grow without bound.
+
+/// Largest useful texture size for the current screen scale: next power of
+/// two (≥128) covering `need_w` physical pixels, keeping the aspect ratio and
+/// never exceeding the source. Used so a 4096×4096 photo shown in a 900 px
+/// window uploads/keeps a ~1024 px texture instead of a 67 MB one.
+fn preview_tex_dims(base: (u32, u32), need_w: f32) -> (u32, u32) {
+    let (w, h) = base;
+    if w <= 1 || h <= 1 || !need_w.is_finite() {
+        return base;
+    }
+    // At (or near) 1:1 and beyond: use the real pixels.
+    if need_w >= w as f32 * 0.85 {
+        return base;
+    }
+    let mut p = 128u32;
+    while (p as f32) < need_w && p < w {
+        p = p.saturating_mul(2);
+    }
+    if p >= w {
+        return base;
+    }
+    let th = ((h as f64) * (p as f64) / (w as f64)).round().max(1.0) as u32;
+    (p, th.min(h))
+}
+
+/// Build the egui texture buffer for `img` at `target` size. Avoids the extra
+/// full-size RGBA copy `DynamicImage::to_rgba8` makes for the common 8-bit
+/// formats; downscaling uses the fast integer box filter.
+fn color_image_for(img: &image::DynamicImage, target: (u32, u32)) -> ColorImage {
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let (tw, th) = (target.0.max(1).min(w), target.1.max(1).min(h));
+    if tw != w || th != h {
+        let small = image::imageops::thumbnail(img, tw, th);
+        let (sw, sh) = (small.width(), small.height());
+        return rgba_to_color_image(sw, sh, small.as_raw());
+    }
+    match img {
+        image::DynamicImage::ImageRgb8(buf) => {
+            let raw = buf.as_raw();
+            let n = (w as usize) * (h as usize);
+            let mut pixels: Vec<Color32> = Vec::with_capacity(n);
+            for p in raw.chunks_exact(3) {
+                pixels.push(Color32::from_rgb(p[0], p[1], p[2]));
+            }
+            ColorImage::new([w as usize, h as usize], pixels)
+        }
+        image::DynamicImage::ImageRgba8(buf) => rgba_to_color_image(w, h, buf.as_raw()),
+        _ => {
+            let rgba = img.to_rgba8();
+            ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize],
+                rgba.as_raw().as_slice(),
+            )
+        }
+    }
+}
+
+fn rgba_to_color_image(w: u32, h: u32, raw: &[u8]) -> ColorImage {
+    let n = (w as usize) * (h as usize);
+    let mut pixels: Vec<Color32> = Vec::with_capacity(n);
+    for p in raw.chunks_exact(4) {
+        if p[3] == 255 {
+            pixels.push(Color32::from_rgb(p[0], p[1], p[2]));
+        } else {
+            pixels.push(Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]));
+        }
+    }
+    ColorImage::new([w as usize, h as usize], pixels)
+}
 
 pub struct Lumo {
     docs: Vec<Document>,
@@ -1393,18 +1466,43 @@ impl Lumo {
         let ops = self.effective_ops(key);
         let sig = edit::signature(&ops);
 
-        let original = match entry.original.as_ref().map(Arc::clone) {
-            Some(o) => Some(o),
+        // On a clean view (no edits, Adjust panel closed) the decoded pixels
+        // are released once the texture is uploaded. Take ownership now so
+        // they can be freed *before* the upload rather than after it — that
+        // halves the transient peak while a big image loads.
+        let release_original = ops.is_empty() && !self.panel_open;
+        let taken = if release_original {
+            self.cache.get_mut(&key).unwrap().original.take()
+        } else {
+            self.cache.get(&key).unwrap().original.clone()
+        };
+        let original = match taken {
+            Some(o) => o,
             None => {
                 // The decoded pixels were released to keep RAM low (only the
                 // GPU texture remains). Showing it needs nothing; editing,
                 // adjusting, or keeping the Adjust panel open re-decodes in
                 // the background, and the stale frame stays up until it lands.
+                let entry = self.cache.get(&key).unwrap();
                 let stale = entry.texture.clone();
-                if !ops.is_empty() || self.panel_open {
-                    if let Some(src) = entry.source.clone() {
-                        self.request(key, &src);
-                    }
+                // Does the current texture still fit what's on screen? Zooming
+                // in needs a bigger one; zooming back out should shrink it so
+                // the full-res copy doesn't stay resident. Ask for the pixels
+                // again when the resolution bucket has to change.
+                let base = entry.dims.unwrap_or((1, 1));
+                let ew = entry.tex_dims.map(|d| d.0).unwrap_or(0);
+                let need_w = self.needed_tex_width(base, ctx);
+                let covers = ew > 0 && ew as f32 >= need_w * 0.999;
+                let wasteful = ew as f32 > need_w * 2.2;
+                let res_change =
+                    ops.is_empty() && !self.panel_open && (!covers || wasteful);
+                let src = if !ops.is_empty() || self.panel_open || res_change {
+                    entry.source.clone()
+                } else {
+                    None
+                };
+                if let Some(src) = src {
+                    self.request(key, &src);
                 }
                 if let Some(tex) = stale {
                     return Prepared::Ready {
@@ -1415,17 +1513,19 @@ impl Lumo {
                 return Prepared::Loading;
             }
         };
-        let original = original.unwrap();
 
         let image: Arc<image::DynamicImage> = if ops.is_empty() {
-            original
+            Arc::clone(&original)
         } else {
-            let cached = entry
-                .edited
-                .as_ref()
-                .is_some_and(|(s, _)| *s == sig);
-            if cached {
-                entry.edited.as_ref().map(|(_, i)| i.clone()).unwrap()
+            let entry = self.cache.get(&key).unwrap();
+            let cached = entry.edited.as_ref().is_some_and(|(s, _)| *s == sig);
+            let cached_img = if cached {
+                entry.edited.as_ref().map(|(_, i)| i.clone())
+            } else {
+                None
+            };
+            if let Some(img) = cached_img {
+                img
             } else {
                 let edited = Arc::new(edit::apply_ops(&original, &ops));
                 let entry = self.cache.get_mut(&key).unwrap();
@@ -1434,16 +1534,50 @@ impl Lumo {
             }
         };
 
-        // (Re)build the GPU texture when the pixels changed.
-        let entry = self.cache.get_mut(&key).unwrap();
+        // (Re)build the GPU texture when the pixels changed or when the
+        // viewport's needs crossed a resolution bucket. A clean page shown
+        // small uses a downscaled preview texture (next power of two); full
+        // resolution is uploaded once you zoom in, and dropped back to a
+        // preview when you zoom out again.
+        let base = (image.width().max(1), image.height().max(1));
+        let need_w = if ops.is_empty() {
+            self.needed_tex_width(base, ctx)
+        } else {
+            f32::INFINITY
+        };
         let tex_sig = format!("{sig}:{}", if self.smooth_scale { "s" } else { "n" });
-        if entry.tex_sig.as_deref() != Some(tex_sig.as_str()) || entry.texture.is_none()
-        {
-            let rgba = image.to_rgba8();
-            let col = ColorImage::from_rgba_unmultiplied(
-                [rgba.width() as usize, rgba.height() as usize],
-                rgba.into_raw().as_slice(),
-            );
+        let entry = self.cache.get_mut(&key).unwrap();
+        let want_dims: Option<(u32, u32)> = if ops.is_empty() {
+            let bucket = preview_tex_dims(base, need_w);
+            match entry.tex_dims {
+                None => Some(bucket),
+                Some((ew, _)) => {
+                    let covers = ew as f32 >= need_w * 0.999;
+                    let wasteful = ew as f32 > need_w * 2.2;
+                    if !covers || wasteful {
+                        Some(bucket)
+                    } else {
+                        None
+                    }
+                }
+            }
+        } else if entry.tex_dims != Some(base) {
+            Some(base)
+        } else {
+            None
+        };
+        let sig_same = entry.tex_sig.as_deref() == Some(tex_sig.as_str())
+            && entry.texture.is_some();
+        let rebuild = !sig_same || want_dims.is_some();
+        let build_dims = want_dims.or(entry.tex_dims).unwrap_or(base);
+
+        if rebuild {
+            let col = color_image_for(&image, build_dims);
+            let built_dims = (col.size[0] as u32, col.size[1] as u32);
+            // Release the decoded pixels before uploading so the source,
+            // the texture buffer and the GPU copy never all coexist.
+            drop(image);
+            drop(original);
             let tex = ctx.load_texture(
                 "lumo-page",
                 col,
@@ -1453,23 +1587,44 @@ impl Lumo {
                     egui::TextureOptions::NEAREST
                 },
             );
+            let entry = self.cache.get_mut(&key).unwrap();
             entry.texture = Some(tex);
             entry.tex_sig = Some(tex_sig);
+            entry.tex_dims = Some(built_dims);
+        } else {
+            drop(image);
+            drop(original);
         }
 
-        // Only the GPU texture is needed to view the page. The full-res CPU
-        // copy is released and re-decoded on demand when an edit/save needs
-        // it, which roughly halves the memory per open image (matching other
-        // viewers that don't keep a second copy alive). While the Adjust
-        // panel is open we keep it so sliders stay live without re-decoding.
-        if ops.is_empty() && !self.panel_open && entry.source.is_some() {
-            entry.original = None;
-        }
-
+        let tex = self
+            .cache
+            .get(&key)
+            .and_then(|e| e.texture.clone())
+            .unwrap();
         Prepared::Ready {
-            texture: entry.texture.clone().unwrap(),
+            texture: tex,
             edited: !ops.is_empty(),
         }
+    }
+
+    /// Width (in physical pixels) the current view needs from the texture.
+    fn needed_tex_width(&self, base: (u32, u32), ctx: &egui::Context) -> f32 {
+        let avail = self.last_avail;
+        if avail.width() < 2.0 || avail.height() < 2.0 {
+            return f32::INFINITY;
+        }
+        let fx = avail.width() / base.0.max(1) as f32;
+        let fy = avail.height() / base.1.max(1) as f32;
+        let fit = match self.fit_mode {
+            1 => fx,
+            2 => fy,
+            _ => fx.min(fy),
+        };
+        let s = match self.zoom {
+            Zoom::Fit => fit,
+            Zoom::Scale(z) => z,
+        };
+        base.0 as f32 * s * ctx.pixels_per_point()
     }
 
     // ------------------------------------------------------- panels

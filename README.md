@@ -70,8 +70,12 @@ refuses and points at `Save As`.
 ## Memory footprint
 
 To keep RAM low, lumo releases the decoded pixel buffer as soon as a page is
-uploaded to the GPU, and re-decodes it on demand when you edit, save or copy.
-So a viewed image costs one copy (the texture) rather than two. Multi-page
+uploaded to the GPU, and re-decodes it on demand when you edit, save, copy or
+zoom in to full detail. While an image is shown small (fit mode in a normal
+window) the GPU texture itself is a downscaled preview — the next power of two
+covering the on-screen size — so a 4096×4096 photo costs ~1 MB of texture
+instead of 67 MB. Zoom to 1:1 (or edit) and the full-resolution texture is
+uploaded; zoom back out and the preview replaces it again. Multi-page
 prefetching is bounded by the RAM-cache setting; **low-memory mode** drops
 even the textures of pages you leave.
 
