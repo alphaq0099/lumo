@@ -10,6 +10,29 @@ starts instantly, ~130 MB RSS including the GL/X11 stack.
 cargo build --release
 ```
 
+## Install
+
+**Windows (recommended):** download `lumo-setup-x64.exe` from the
+[latest release](https://github.com/alphaq0099/lumo/releases/latest) and run
+it. It installs per-user into `%LOCALAPPDATA%\Programs\lumo` (no admin rights
+needed), adds a Start Menu shortcut (Desktop shortcut optional), registers
+lumo in *Open with* / Default Apps and adds right-click **Open with lumo**
+that takes a whole multi-selection, and creates an uninstaller in
+*Settings → Apps*.
+
+- `lumo-x64.msi` — the same per-user install as an MSI package (for
+  `msiexec /i lumo-x64.msi` or managed deployment).
+- `lumo-windows-x64.zip` — portable build; extract anywhere writable and run
+  `lumo.exe`.
+
+**Linux:** download `lumo-linux-x64.zip`, extract `lumo`, make it executable
+and put it on your `PATH`; copy `linux/lumo.desktop` into
+`~/.local/share/applications/` for a menu entry.
+
+**Updates:** the in-app updater replaces `lumo.exe` in place, so it works for
+installer, MSI and portable copies alike (the per-user install folder is
+always writable by you).
+
 ## Why "selection-bounded"?
 
 Open five images from your file manager (multi-select → open, or drag the
@@ -121,8 +144,9 @@ new version with your files still open. Nothing is downloaded until you
 click. There's also *File → Check for updates…* and the same controls in
 this section, with an "Open the releases page" shortcut if you prefer. The
 install replaces `lumo.exe` in place (the running exe is renamed to
-`lumo.exe.old`, the new one written in its place — no admin rights, no
-installer); the `.old` backup is cleaned up on the next launch.
+`lumo.exe.old`, the new one written in its place — no admin rights, works
+for installer, MSI and portable copies); the `.old` backup is cleaned up on
+the next launch.
 
 ## PDF (and EPUB) notes
 
@@ -150,10 +174,13 @@ decode cache and preview pipeline are already in place.
 
 ## Windows Explorer integration
 
-Add right-click **"Open with lumo"** that receives your whole multi-selection
-(`MultiSelectModel="Player"`): double-click `windows/lumo-open.reg` and fix the
-exe path inside it first. Drag-and-drop onto the window also works anywhere,
-and works with mixed selections (images + albums + PDFs).
+The installer and MSI register right-click **"Open with lumo"** that receives
+your whole multi-selection (`MultiSelectModel="Player"`), plus *Open with* /
+Default Apps entries (Windows still asks you to confirm a default viewer).
+
+For the **portable** zip, double-click `windows/lumo-open.reg` and fix the exe
+path inside it first. Drag-and-drop onto the window also works anywhere, and
+works with mixed selections (images + albums + PDFs).
 
 ## Linux desktop integration
 
@@ -194,6 +221,26 @@ Produces `target\release\lumo.exe`. Or cross-compile from Linux with
 ```
 cargo xwin build --release --target x86_64-pc-windows-msvc
 ```
+
+Or, from Linux with the `x86_64-pc-windows-gnu` target:
+
+```
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+### Building the Windows installers
+
+With `dist/lumo.exe` in place, the NSIS setup and the MSI are built by:
+
+```
+scripts/build-windows-installers.sh
+```
+
+It needs `makensis` (NSIS 3 with the `amd64-unicode` target) and `wixl`
+(msitools), and writes `dist/lumo-setup-x64.exe` and `dist/lumo-x64.msi`.
+Sources: `windows/installer.nsi` and `windows/lumo.wxs`. Both install
+per-user into `%LOCALAPPDATA%\Programs\lumo` so the in-app updater keeps
+working without elevation.
 
 ## Status / roadmap
 

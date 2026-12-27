@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  lumo per-user MSI (WiX source, compiled on Linux with wixl/msitools):
+    wixl -a x64 -D Version=0.3.9 -o dist/lumo-x64.msi windows/lumo.wxs
+  Installs to %LOCALAPPDATA%\Programs\lumo so the in-app self-updater keeps
+  working without administrator rights. Windows Installer supplies the
+  Add/Remove Programs entry and uninstaller.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="lumo"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="alphaq0099"
+           UpgradeCode="7A77A9B2-3C1F-4D6E-9B47-7E3A1D2C5F80">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Description="lumo image viewer, comic reader and editor"
+             Comments="Installs per-user; uninstall from Settings &gt; Apps." />
+
+    <Property Id="ARPHELPLINK" Value="https://github.com/alphaq0099/lumo" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/alphaq0099/lumo" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/alphaq0099/lumo/releases/latest" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Media Id="1" Cabinet="lumo.cab" EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="lumo" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="lumo" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="LumoExe" Guid="A1B2C3D4-5E6F-4A7B-8C9D-0E1F2A3B4C5D" Win64="yes">
+        <File Id="LumoExeFile" Name="lumo.exe" Source="dist/lumo.exe" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\lumo" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo" Name="Version" Type="string" Value="$(var.Version)" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lumo.exe" Name="Path" Type="string" Value="[INSTALLFOLDER]" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lumo.exe" Type="string" Value="[INSTALLFOLDER]lumo.exe" KeyPath="no" />
+      </Component>
+      <Component Id="LumoOpenWith" Guid="B2C3D4E5-6F7A-4B8C-9D0E-1F2A3B4C5D6E" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\lumo.Image" Type="string" Value="lumo image" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\lumo.Image\DefaultIcon" Type="string" Value="[INSTALLFOLDER]lumo.exe,0" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\lumo.Image\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lumo.exe&quot; &quot;%1&quot;" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe" Name="FriendlyAppName" Type="string" Value="lumo" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lumo.exe&quot; &quot;%1&quot;" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\Open with lumo" Name="MUIVerb" Type="string" Value="Open with lumo" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\Open with lumo" Name="Icon" Type="string" Value="[INSTALLFOLDER]lumo.exe,0" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\Open with lumo" Name="MultiSelectModel" Type="string" Value="Player" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\Open with lumo\command" Type="string" Value="&quot;[INSTALLFOLDER]lumo.exe&quot; &quot;%1&quot;" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="lumo" Type="string" Value="Software\lumo\Capabilities" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities" Name="ApplicationName" Type="string" Value="lumo" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities" Name="ApplicationDescription" Type="string" Value="Fast, lightweight image viewer, comic album reader and basic editor" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities" Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]lumo.exe,0" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".png" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.png\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".png" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".jpg" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpg\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".jpg" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".jpeg" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpeg\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".jpeg" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".jfif" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jfif\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".jfif" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".gif" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.gif\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".gif" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".webp" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.webp\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".webp" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".bmp" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.bmp\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".bmp" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".dib" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dib\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".dib" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".tif" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tif\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".tif" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".tiff" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tiff\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".tiff" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".ico" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ico\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".ico" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".tga" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tga\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".tga" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".pnm" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pnm\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".pnm" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".ppm" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ppm\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".ppm" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".pgm" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pgm\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".pgm" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".pbm" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pbm\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".pbm" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".qoi" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.qoi\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".qoi" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".dds" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dds\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".dds" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".exr" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.exr\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".exr" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".hdr" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.hdr\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".hdr" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".avif" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.avif\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".avif" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".jxl" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jxl\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".jxl" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".svg" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.svg\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".svg" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".svgz" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.svgz\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".svgz" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".cbz" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cbz\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".cbz" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".cbr" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cbr\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".cbr" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".zip" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.zip\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".zip" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".rar" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rar\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".rar" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".epub" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.epub\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".epub" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\lumo\Capabilities\FileAssociations" Name=".pdf" Type="string" Value="lumo.Image" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pdf\OpenWithProgids" Name="lumo.Image" Type="string" Value="" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\lumo.exe\SupportedTypes" Name=".pdf" Type="string" Value="" KeyPath="no" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="C3D4E5F6-7A8B-4C9D-8E0F-2A3B4C5D6E7F">
+        <Shortcut Id="StartMenuLumo" Name="lumo" Description="lumo image viewer" Target="[INSTALLFOLDER]lumo.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\lumo" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="lumo" Level="1">
+      <ComponentRef Id="LumoExe" />
+      <ComponentRef Id="LumoOpenWith" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <Upgrade Id="7A77A9B2-3C1F-4D6E-9B47-7E3A1D2C5F80">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes"
+                      Maximum="99.0.0" IncludeMaximum="no"
+                      Property="LUMO_OLD_VERSION" />
+    </Upgrade>
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallValidate" />
+    </InstallExecuteSequence>
+  </Product>
+</Wix>
