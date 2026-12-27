@@ -24,6 +24,11 @@ that takes a whole multi-selection, and creates an uninstaller in
   `msiexec /i lumo-x64.msi` or managed deployment).
 - `lumo-windows-x64.zip` — portable build; extract anywhere writable and run
   `lumo.exe`.
+- **Winget** — manifests are in `winget/alphaq0099/lumo/<version>/` and were
+  submitted to the winget community repository
+  ([microsoft/winget-pkgs#519066](https://github.com/microsoft/winget-pkgs/pull/519066)).
+  Once accepted: `winget install alphaq0099.lumo`; before that you can install
+  from the local manifest: `winget install --manifest winget\alphaq0099\lumo\0.3.9`.
 
 **Linux:** download `lumo-linux-x64.zip`, extract `lumo`, make it executable
 and put it on your `PATH`; copy `linux/lumo.desktop` into
