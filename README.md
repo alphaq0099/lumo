@@ -6,6 +6,8 @@ selection-bounded navigation model, comic-album support and standard editing.
 Built with Rust + egui. One dependency-free binary (~7 MB release, gl renderer),
 starts instantly, ~130 MB RSS including the GL/X11 stack.
 
+Licensed under the [MIT License](LICENSE).
+
 ```
 cargo build --release
 ```
@@ -252,3 +254,7 @@ working without elevation.
 Working: everything above. Roadmap: image animations (APNG/GIF/WebP),
 re-redo (redo stack), drag-out-to-move-file, single-instance forwarding,
 extended editor (red-eye, text/watermark, batch convert), HEIC via libheif.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 alphaq0099.
