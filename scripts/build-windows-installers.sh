@@ -17,5 +17,7 @@ makensis -V2 -DVERSION="${VERSION}" -DFILEVERSION="${FILEVERSION}" -DEXE_PATH="$
 
 echo "Building MSI for lumo ${VERSION}…"
 wixl --arch x64 -D Version="${VERSION}" -o dist/lumo-x64.msi windows/lumo.wxs
+# wixl leaves its extracted icon stream folder behind; keep the tree clean.
+rm -rf Icon
 
 ls -lh dist/lumo-setup-x64.exe dist/lumo-x64.msi
