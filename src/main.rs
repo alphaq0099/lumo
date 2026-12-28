@@ -51,6 +51,10 @@ fn main() -> Result<(), eframe::Error> {
         .with_min_inner_size([420.0, 300.0])
         .with_title("lumo")
         .with_app_id("lumo");
+    // Taskbar / title-bar icon, decoded from the PNG embedded in the binary.
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     viewport = match remembered {
         Some((pos, size)) => viewport
             .with_position(pos)

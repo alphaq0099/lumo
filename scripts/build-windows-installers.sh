@@ -13,7 +13,7 @@ if [ ! -f dist/lumo.exe ]; then
 fi
 
 echo "Building NSIS installer for lumo ${VERSION}…"
-makensis -V2 -DVERSION="${VERSION}" -DFILEVERSION="${FILEVERSION}" -DEXE_PATH="$PWD/dist/lumo.exe" -DOUT_PATH="$PWD/dist/lumo-setup-x64.exe" windows/installer.nsi
+makensis -V2 -DVERSION="${VERSION}" -DFILEVERSION="${FILEVERSION}" -DEXE_PATH="$PWD/dist/lumo.exe" -DOUT_PATH="$PWD/dist/lumo-setup-x64.exe" -DICON_PATH="$PWD/assets/logo.ico" windows/installer.nsi
 
 echo "Building MSI for lumo ${VERSION}…"
 wixl --arch x64 -D Version="${VERSION}" -o dist/lumo-x64.msi windows/lumo.wxs

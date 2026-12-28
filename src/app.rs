@@ -277,6 +277,8 @@ pub struct Lumo {
     flash: Option<(String, Instant)>,
     /// Window has been fitted to the monitor at least once.
     mon_clamped: bool,
+    /// The lumo logo, uploaded lazily the first time it is drawn.
+    logo_tex: Option<Tex>,
 }
 
 /// Progress of the update check / download, shown in the ⚙ menu.
@@ -402,7 +404,25 @@ impl Lumo {
             toast: None,
             flash: None,
             mon_clamped: false,
+            logo_tex: None,
         }
+    }
+
+    /// Upload the embedded lumo logo once and reuse the texture.
+    fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        if self.logo_tex.is_none() {
+            if let Ok(icon) =
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png"))
+            {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                self.logo_tex =
+                    Some(ctx.load_texture("lumo-logo", img, egui::TextureOptions::LINEAR));
+            }
+        }
+        self.logo_tex.as_ref().map(|t| t.id())
     }
 
     // ------------------------------------------------------- navigation
@@ -1709,6 +1729,7 @@ impl Lumo {
             ui.add_space(2.0);
 
             // ---- row 1: menu bar + centered file info + settings on the right
+            let logo = self.logo_texture(ui.ctx());
             let row = ui.horizontal(|ui| {
                 let ctx = ui.ctx().clone();
                 let mut act = |ui: &mut egui::Ui, a: Action| {
@@ -1716,6 +1737,18 @@ impl Lumo {
                         self.do_action(&ctx, a);
                     }
                 };
+
+                if let Some(id) = logo {
+                    let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                    ui.painter().image(
+                        id,
+                        lr,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    lresp.on_hover_text("lumo");
+                    ui.add_space(2.0);
+                }
 
                 ui.menu_button("File", |ui| {
                     act(ui, Action::Open);
@@ -2616,22 +2649,53 @@ impl Lumo {
 
         match prepared {
             Prepared::Empty => {
-                // Idle opening: just the app name, big, bold and grey.
-                let band = Rect::from_center_size(
-                    avail.center(),
-                    Vec2::new(avail.width(), 120.0),
-                );
-                ui.put(
-                    band,
-                    egui::Label::new(
-                        egui::RichText::new("lumo")
-                            .strong()
-                            .size(88.0)
-                            .color(Color32::from_rgb(150, 150, 150)),
-                    )
-                    .halign(egui::Align::Center)
-                    .selectable(false),
-                );
+                // Idle opening: logo over the app name, centered and muted.
+                let center = avail.center();
+                if let Some(id) = self.logo_texture(&ctx) {
+                    let s = (avail.height() * 0.30).clamp(64.0, 112.0);
+                    let logo_rect = Rect::from_center_size(
+                        center - Vec2::new(0.0, s * 0.32 + 14.0),
+                        Vec2::splat(s),
+                    );
+                    ui.painter().image(
+                        id,
+                        logo_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    let text_size = (s * 0.52).clamp(32.0, 60.0);
+                    let band = Rect::from_center_size(
+                        center + Vec2::new(0.0, s * 0.68 + 6.0),
+                        Vec2::new(avail.width(), text_size + 16.0),
+                    );
+                    ui.put(
+                        band,
+                        egui::Label::new(
+                            egui::RichText::new("lumo")
+                                .strong()
+                                .size(text_size)
+                                .color(Color32::from_rgb(150, 150, 150)),
+                        )
+                        .halign(egui::Align::Center)
+                        .selectable(false),
+                    );
+                } else {
+                    let band = Rect::from_center_size(
+                        center,
+                        Vec2::new(avail.width(), 120.0),
+                    );
+                    ui.put(
+                        band,
+                        egui::Label::new(
+                            egui::RichText::new("lumo")
+                                .strong()
+                                .size(88.0)
+                                .color(Color32::from_rgb(150, 150, 150)),
+                        )
+                        .halign(egui::Align::Center)
+                        .selectable(false),
+                    );
+                }
             }
             Prepared::Loading => {
                 let center = avail.center();

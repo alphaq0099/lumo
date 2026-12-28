@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="112" alt="lumo logo">
+
 # lumo
 
 A fast, lightweight image viewer for **Windows and Linux** with a single-window,
@@ -33,8 +35,14 @@ that takes a whole multi-selection, and creates an uninstaller in
   from the local manifest: `winget install --manifest winget\alphaq0099\lumo\0.3.9`.
 
 **Linux:** download `lumo-linux-x64.zip`, extract `lumo`, make it executable
-and put it on your `PATH`; copy `linux/lumo.desktop` into
-`~/.local/share/applications/` for a menu entry.
+and put it on your `PATH`. For a menu entry with the lumo icon:
+
+```
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
+cp linux/lumo.desktop ~/.local/share/applications/
+cp linux/lumo.png ~/.local/share/icons/hicolor/512x512/apps/lumo.png
+update-desktop-database ~/.local/share/applications
+```
 
 **Updates:** the in-app updater replaces `lumo.exe` in place, so it works for
 installer, MSI and portable copies alike (the per-user install folder is

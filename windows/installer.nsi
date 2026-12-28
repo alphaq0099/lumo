@@ -1,6 +1,6 @@
 ; lumo per-user Windows installer (NSIS / Modern UI 2)
 ; Build from the repository root:
-;   makensis -DVERSION=0.3.9 -DFILEVERSION=0.3.9.0 windows/installer.nsi
+;   makensis -DVERSION=0.3.10 -DFILEVERSION=0.3.10.0 windows/installer.nsi
 ; Produces dist/lumo-setup-x64.exe with an uninstaller in the install folder.
 
 Unicode True
@@ -11,16 +11,19 @@ Target amd64-unicode
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.3.9"
+  !define VERSION "0.3.10"
 !endif
 !ifndef FILEVERSION
-  !define FILEVERSION "0.3.9.0"
+  !define FILEVERSION "0.3.10.0"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "${__FILEDIR__}/../dist/lumo.exe"
 !endif
 !ifndef OUT_PATH
   !define OUT_PATH "${__FILEDIR__}/../dist/lumo-setup-x64.exe"
+!endif
+!ifndef ICON_PATH
+  !define ICON_PATH "${__FILEDIR__}/../assets/logo.ico"
 !endif
 
 !define APP_NAME "lumo"
@@ -31,6 +34,8 @@ Target amd64-unicode
 
 Name "${APP_NAME}"
 OutFile "${OUT_PATH}"
+Icon "${ICON_PATH}"
+UninstallIcon "${ICON_PATH}"
 InstallDir "$LOCALAPPDATA\Programs\lumo"
 InstallDirRegKey HKCU "Software\lumo" "InstallDir"
 RequestExecutionLevel user
@@ -44,9 +49,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "lumo image viewer installer"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
-VIAddVersionKey "LegalCopyright" "${APP_PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${APP_PUBLISHER}"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "${ICON_PATH}"
+!define MUI_UNICON "${ICON_PATH}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP_NAME}"
 
