@@ -34,15 +34,22 @@ that takes a whole multi-selection, and creates an uninstaller in
   Once accepted: `winget install alphaq0099.lumo`; before that you can install
   from the local manifest: `winget install --manifest winget\alphaq0099\lumo\0.3.9`.
 
-**Linux:** download `lumo-linux-x64.zip`, extract `lumo`, make it executable
-and put it on your `PATH`. For a menu entry with the lumo icon:
+**Linux:** download `lumo-linux-x64.zip`, extract it, then run the bundled
+installer:
 
+```bash
+unzip lumo-linux-x64.zip -d lumo-linux && cd lumo-linux
+./install.sh                 # per-user install into ~/.local (no sudo)
+./install.sh --with-pdfium   # also download libpdfium.so for PDF support
 ```
-mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-cp linux/lumo.desktop ~/.local/share/applications/
-cp linux/lumo.png ~/.local/share/icons/hicolor/512x512/apps/lumo.png
-update-desktop-database ~/.local/share/applications
-```
+
+The installer puts `lumo` in `~/.local/bin`, adds the menu entry and icon,
+and refreshes the desktop database. Use `./install.sh --system` to install
+under `/usr/local` with sudo, and `./install.sh --uninstall` to remove it
+(settings in `~/.config/lumo` are kept). A copy of the script stays at
+`~/.local/share/lumo/install.sh`, so uninstall still works after the extracted
+folder is deleted. You can also run `lumo` straight from the extracted folder
+without installing it.
 
 **Updates:** the in-app updater replaces `lumo.exe` in place, so it works for
 installer, MSI and portable copies alike (the per-user install folder is
@@ -175,7 +182,9 @@ default). Lumo looks for it at:
 
 Fetch a prebuilt copy:
 
-- Linux: `scripts/get-pdfium.sh` (downloads to `./lib/libpdfium.so`)
+- Linux: `./install.sh --with-pdfium` (installs next to `lumo`), or
+  `scripts/get-pdfium.sh` from a source checkout (downloads to
+  `./lib/libpdfium.so`)
 - Windows: `scripts/get-pdfium.ps1` (downloads `pdfium.dll`)
 
 EPUBs are treated like CBZ: lumo lists the image files inside the container in
@@ -199,8 +208,17 @@ works with mixed selections (images + albums + PDFs).
 
 ## Linux desktop integration
 
-`linux/lumo.desktop` is included — put it (with the binary) in `~/.local/share`
-and `update-desktop-database` it; `%U` passes every selected file.
+`scripts/install-linux.sh` (bundled as `install.sh` in `lumo-linux-x64.zip`)
+installs the binary, `linux/lumo.desktop` (`%U` passes every selected file)
+and `linux/lumo.png` icon. For a manual per-user copy:
+
+```
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
+install -m755 lumo ~/.local/bin/lumo
+cp lumo.desktop ~/.local/share/applications/
+cp lumo.png ~/.local/share/icons/hicolor/512x512/apps/lumo.png
+update-desktop-database ~/.local/share/applications
+```
 
 ## CLI
 

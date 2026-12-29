@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   lumo per-user MSI (WiX source, compiled on Linux with wixl/msitools):
-    wixl -a x64 -D Version=0.3.10 -o dist/lumo-x64.msi windows/lumo.wxs
+    wixl -a x64 -D Version=0.3.11 -o dist/lumo-x64.msi windows/lumo.wxs
   Installs to %LOCALAPPDATA%\Programs\lumo so the in-app self-updater keeps
   working without administrator rights. Windows Installer supplies the
   Add/Remove Programs entry and uninstaller.
