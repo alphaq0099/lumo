@@ -13,7 +13,6 @@ pub enum Icon {
     FlipV,
     Crop,
     Undo,
-    Gear,
     Open,
     Save,
 }
@@ -169,32 +168,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ];
             pts.push(pts[0]);
             p.add(Shape::line(pts, stroke));
-        }
-        Icon::Gear => {
-            // Ring + eight teeth; drawn as vectors so the glyph is
-            // centered identically everywhere (a text "⚙" has different
-            // metrics in every fallback font).
-            let n = 32;
-            let ring: Vec<Pos2> = (0..=n)
-                .map(|i| {
-                    let a = i as f32 / n as f32 * std::f32::consts::TAU;
-                    g.pt(0.50 * a.cos(), 0.50 * a.sin())
-                })
-                .collect();
-            p.add(Shape::line(ring, Stroke::new(w * 0.95, color)));
-            for k in 0..8 {
-                let a = k as f32 / 8.0 * std::f32::consts::TAU
-                    + std::f32::consts::TAU / 16.0;
-                let (c, s) = (a.cos(), a.sin());
-                let tooth = vec![
-                    g.pt(0.48 * c - 0.20 * s, 0.48 * s + 0.20 * c),
-                    g.pt(0.88 * c - 0.15 * s, 0.88 * s + 0.15 * c),
-                    g.pt(0.88 * c + 0.15 * s, 0.88 * s - 0.15 * c),
-                    g.pt(0.48 * c + 0.20 * s, 0.48 * s - 0.20 * c),
-                ];
-                p.add(Shape::convex_polygon(tooth, color, Stroke::NONE));
-            }
-            // Center stays empty (the ring already reads as a hole).
         }
         Icon::Save => {
             p.add(Shape::line(

@@ -158,6 +158,20 @@ fn rgba_to_color_image(w: u32, h: u32, raw: &[u8]) -> ColorImage {
     ColorImage::new([w as usize, h as usize], pixels)
 }
 
+/// Characters of the file name shown in the title row before adding "...".
+const TITLE_FILE_NAME_LIMIT: usize = 40;
+
+/// Shorten a file name for the title row without splitting UTF-8 characters.
+fn truncate_file_name(name: &str, limit: usize) -> String {
+    let mut chars = name.chars();
+    let prefix: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
 pub struct Lumo {
     docs: Vec<Document>,
     cur_doc: usize,
@@ -1679,8 +1693,9 @@ impl Lumo {
 
     // ------------------------------------------------------- panels
 
-    /// Proper top bar: menu row (File / View / Edit / ⚙) over a slim row of
-    /// vector-icon buttons for frequent actions; file info in the center.
+    /// Top bar: title row (logo, lumo, current file name), menu row
+    /// (File / View / Edit / Adjustments / Tools / About), then the slim
+    /// row of vector-icon buttons for frequent actions.
     /// Smoothed bar visibility for animation (0..1), windowed mode is always 1.
     fn chrome_vis(&self) -> f32 {
         if !self.fullscreen {
@@ -1728,18 +1743,15 @@ impl Lumo {
         {
             ui.add_space(2.0);
 
-            // ---- row 1: menu bar + centered file info + settings on the right
+            // ---- row 1: title bar — logo, app name and current file name
             let logo = self.logo_texture(ui.ctx());
-            let row = ui.horizontal(|ui| {
-                let ctx = ui.ctx().clone();
-                let mut act = |ui: &mut egui::Ui, a: Action| {
-                    if ui.button(Self::menu_label(a)).clicked() {
-                        self.do_action(&ctx, a);
-                    }
-                };
-
+            let file_name = self.doc().map(|d| d.label.clone());
+            let weak = ui.visuals().weak_text_color();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if let Some(id) = logo {
-                    let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                    let (lr, lresp) =
+                        ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
                     ui.painter().image(
                         id,
                         lr,
@@ -1747,524 +1759,31 @@ impl Lumo {
                         Color32::WHITE,
                     );
                     lresp.on_hover_text("lumo");
-                    ui.add_space(2.0);
                 }
-
-                ui.menu_button("File", |ui| {
-                    act(ui, Action::Open);
-                    act(ui, Action::Save);
-                    act(ui, Action::SaveAs);
-                    act(ui, Action::Copy);
-                    ui.separator();
-                    act(ui, Action::CheckUpdates);
-                    ui.separator();
-                    act(ui, Action::Exit);
-                });
-                ui.menu_button("View", |ui| {
-                    act(ui, Action::Fit);
-                    act(ui, Action::Zoom100);
-                    act(ui, Action::Panel);
-                    ui.separator();
-                    act(ui, Action::Slideshow);
-                    act(ui, Action::Fullscreen);
-                });
-                ui.menu_button("Edit", |ui| {
-                    act(ui, Action::RotateL);
-                    act(ui, Action::RotateR);
-                    act(ui, Action::FlipH);
-                    act(ui, Action::FlipV);
-                    ui.separator();
-                    act(ui, Action::Crop);
-                    act(ui, Action::Grayscale);
-                    act(ui, Action::Sharpen);
-                    ui.separator();
-                    act(ui, Action::Undo);
-                });
-
-            let info_left = ui.cursor().min.x;
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Gear: a vector icon centered like the toolbar icons
-                    // (the text glyph "⚙" sits differently in every font).
-                    let gear = egui::containers::menu::MenuButton::from_button(
-                        egui::Button::new(" ").min_size(egui::vec2(24.0, 22.0)),
-                    )
-                    .config(
-                        egui::containers::menu::MenuConfig::default()
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                    )
-                    .ui(ui, |ui| {
-                            // Stays open while you click inside, so every
-                            // option can be changed in one visit.
-                            egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-                                ui.collapsing("Reading", |ui| {
-                                    let wp = ui.checkbox(
-                                        &mut self.wheel_pages,
-                                        "Mouse wheel turns pages",
-                                    );
-                                    if wp.changed() {
-                                        self.save_settings();
-                                    }
-                                    wp.on_hover_text(
-                                        "On: the wheel flips to the next/previous page (one notch =\n\
-                                         one page) and Ctrl+wheel zooms.\n\
-                                         Off: the wheel zooms.",
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("Wheel zoom per notch").weak().size(12.0),
-                                    );
-                                    let zr = ui
-                                        .add(
-                                            egui::DragValue::new(&mut self.wheel_zoom_pct)
-                                                .speed(0.5)
-                                                .range(1.0..=80.0)
-                                                .suffix("%"),
-                                        )
-                                        .on_hover_text(
-                                            "How much one scroll-wheel notch zooms in/out.\n\
-                                             Drag sideways to change.",
-                                        );
-                                    if zr.changed() {
-                                            self.save_settings();
-                                        }
-                                    let rz = ui.checkbox(
-                                        &mut self.remember_zoom,
-                                        "Remember zoom between pages",
-                                    );
-                                    if rz.changed() {
-                                        self.save_settings();
-                                    }
-                                    rz.on_hover_text(
-                                        "On: flipping pages keeps your zoom level and pan position.\n\
-                                         Off: every page opens fitted to the window.",
-                                    );
-                                    ui.label(egui::RichText::new("Fit mode").weak().size(12.0));
-                                    let mut fm = self.fit_mode.clamp(0, 2);
-                                    let f0 = ui.radio_value(&mut fm, 0, "Whole image");
-                                    let f1 = ui.radio_value(&mut fm, 1, "Width");
-                                    let f2 = ui.radio_value(&mut fm, 2, "Height");
-                                    if fm != self.fit_mode {
-                                        self.fit_mode = fm;
-                                        self.save_settings();
-                                    }
-                                    let _ = (f0, f1, f2);
-                                    ui.label(
-                                        egui::RichText::new("Fit width / height suits tall comic pages.")
-                                            .weak()
-                                            .size(11.0),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.label("Auto-scroll speed");
-                                        let aspd = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.autoscroll_speed)
-                                                    .speed(0.05)
-                                                    .range(0.05..=3.0)
-                                                    .suffix(" ×/s"),
-                                            )
-                                            .on_hover_text(
-                                                "Speed of the steady scroll when you HOLD ↓ or ↑\n\
-                                                 (works when the page is taller than the window,\n\
-                                                 e.g. fit-width). Value is in view-heights per second.",
-                                            );
-                                        if aspd.changed() {
-                                            self.save_settings();
-                                        }
-                                    });
-                                    let lm = ui.checkbox(&mut self.low_memory, "Low memory mode");
-                                    if lm.changed() {
-                                        self.prefetch_blocked.clear();
-                                        self.save_settings();
-                                    }
-                                    lm.on_hover_text(
-                                        "Keep only the page you are on and its immediate\n\
-                                         neighbours decoded. Everything else is dropped as you\n\
-                                         leave it, so memory stays flat no matter how long the\n\
-                                         queue is. Flipping back far re-decodes (a brief spinner).",
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.label("RAM cache");
-                                        let cm = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.cache_mb)
-                                                    .speed(8.0)
-                                                    .range(32.0..=2048.0)
-                                                    .suffix(" MB"),
-                                            )
-                                            .on_hover_text(
-                                                "How many decoded pages to keep around. Lower = less\n\
-                                                 RAM, more re-decoding when you flip back.",
-                                            );
-                                        if cm.changed() {
-                                            self.prefetch_blocked.clear();
-                                            self.save_settings();
-                                        }
-                                    });
-                                });
-                                ui.collapsing("Fullscreen", |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label("Hide bars after");
-                                        let hs = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.chrome_hide_secs)
-                                                    .speed(0.1)
-                                                    .range(0.0..=10.0)
-                                                    .suffix(" s"),
-                                            )
-                                            .on_hover_text(
-                                                "How long the menu/icon bars stay visible in\n\
-                                                 fullscreen after the mouse last moved.\n\
-                                                 0 = hide immediately (the slide-out animation\n\
-                                                 still plays).",
-                                            );
-                                        if hs.changed() {
-                                            self.save_settings();
-                                        }
-                                    });
-                                    let fm = ui.checkbox(
-                                        &mut self.fs_mask,
-                                        "Clean switch (hide window during the change)",
-                                    );
-                                    if fm.changed() {
-                                        self.save_settings();
-                                    }
-                                    fm.on_hover_text(
-                                        "Windows shows ghosting or a black flash while it resizes\n\
-                                         the window for fullscreen. With this on, lumo hides the\n\
-                                         window for the moment the switch takes, so the change\n\
-                                         looks like a clean blink. Uncheck if the keyboard seems\n\
-                                         unresponsive after a switch (clicking fixes focus).",
-                                    );
-                                    let df = ui.checkbox(
-                                        &mut self.dbl_fs,
-                                        "Double-click toggles fullscreen",
-                                    );
-                                    if df.changed() {
-                                        self.save_settings();
-                                    }
-                                    df.on_hover_text(
-                                        "On: double-clicking the image enters or leaves fullscreen.\n\
-                                         Off: double-clicking switches between fit and 100%.\n\
-                                         (Keys 0 / 1 still switch fit and 100% either way.)",
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.label("Hide mouse cursor after");
-                                        let hc = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.hide_cursor_secs)
-                                                    .speed(0.1)
-                                                    .range(0.0..=10.0)
-                                                    .suffix(" s"),
-                                            )
-                                            .on_hover_text(
-                                                "Fullscreen only: fade the mouse pointer away after\n\
-                                                 this many seconds without moving. 0 = keep visible.\n\
-                                                 Moving the mouse brings it (and the bars) back.",
-                                            );
-                                        if hc.changed() {
-                                            self.save_settings();
-                                        }
-                                    });
-                                });
-                                ui.collapsing("Slideshow", |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label("Advance every");
-                                        let ss = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.slide_secs)
-                                                    .speed(0.5)
-                                                    .range(0.5..=120.0)
-                                                    .suffix(" s"),
-                                            )
-                                            .on_hover_text(
-                                                "Time each page stays on screen in the slideshow.\n\
-                                                 Start/stop with S or the View menu.",
-                                            );
-                                        if ss.changed() {
-                                            self.save_settings();
-                                        }
-                                    });
-                                    let sl = ui.checkbox(&mut self.slide_loop, "Loop back to the start");
-                                    if sl.changed() {
-                                        self.save_settings();
-                                    }
-                                    sl.on_hover_text(
-                                        "On: the slideshow restarts from the first page after the\n\
-                                         last. Off: it stops at the end.",
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("S starts/stops · Esc stops").weak().size(11.0),
-                                    );
-                                });
-                                ui.collapsing("Look", |ui| {
-                                    let th = ui.checkbox(&mut self.theme_light, "Light theme");
-                                    if th.changed() {
-                                        self.save_settings();
-                                        ui.ctx().set_theme(if self.theme_light {
-                                            egui::ThemePreference::Light
-                                        } else {
-                                            egui::ThemePreference::Dark
-                                        });
-                                    }
-                                    ui.horizontal(|ui| {
-                                        ui.label("View background");
-                                        let mut col = Self::bg_color(self.view_bg);
-                                        let ce = ui.color_edit_button_srgba(&mut col);
-                                        if ce.changed() {
-                                            self.view_bg = ((col.r() as u32) << 16)
-                                                | ((col.g() as u32) << 8)
-                                                | (col.b() as u32);
-                                            self.save_settings();
-                                        }
-                                        ce.on_hover_text(
-                                            "The area around the image (page gaps and borders).",
-                                        );
-                                    });
-                                    let sm = ui.checkbox(
-                                        &mut self.smooth_scale,
-                                        "Smooth (antialiased) scaling",
-                                    );
-                                    if sm.changed() {
-                                        self.save_settings();
-                                    }
-                                    sm.on_hover_text(
-                                        "On: soft, smooth rendering.\n\
-                                         Off: pixelated 1:1 pixels — crisp for manga text at high zoom.",
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("Zoom overlay size").weak().size(12.0),
-                                    );
-                                    let zs = ui
-                                        .add(
-                                            egui::DragValue::new(&mut self.zoom_overlay_size)
-                                                .speed(2.0)
-                                                .range(30.0..=150.0)
-                                                .suffix("%"),
-                                        )
-                                        .on_hover_text(
-                                            "Size of the big zoom-percentage number that appears\n\
-                                             at the bottom of the image while you zoom.\n\
-                                             Drag sideways to change.",
-                                        );
-                                    if zs.changed() {
-                                        self.save_settings();
-                                        self.zoom_flash = Some(Instant::now());
-                                    }
-                                });
-                                ui.collapsing("Startup & files", |ui| {
-                                    let rw = ui.checkbox(
-                                        &mut self.remember_win,
-                                        "Remember window size and position",
-                                    );
-                                    if rw.changed() {
-                                        self.save_settings();
-                                    }
-                                    rw.on_hover_text(
-                                        "Saved when you close lumo; restored on the next launch.",
-                                    );
-                                    let sf = ui.checkbox(&mut self.start_fs, "Start in fullscreen");
-                                    if sf.changed() {
-                                        self.save_settings();
-                                    }
-                                    sf.on_hover_text("lumo opens in fullscreen next launch.");
-                                    let rl = ui.checkbox(
-                                        &mut self.reopen_last,
-                                        "Reopen last files at launch",
-                                    );
-                                    if rl.changed() {
-                                        self.save_settings();
-                                    }
-                                    rl.on_hover_text(
-                                        "When lumo is started without files, it reopens what you\n\
-                                         had open when you last closed it.",
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.label("JPEG save quality");
-                                        let jq = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.jpeg_q)
-                                                    .speed(1.0)
-                                                    .range(1.0..=100.0),
-                                            )
-                                            .on_hover_text(
-                                                "Quality used when saving .jpg/.jpeg files\n\
-                                                 (Save / Save As). 92 is a good default.",
-                                            );
-                                        if jq.changed() {
-                                            self.save_settings();
-                                        }
-                                    });
-                                    ui.label(egui::RichText::new("Sort opened files").weak().size(12.0));
-                                    let mut so = self.sort_mode.clamp(0, 4);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.radio_value(&mut so, 0, "Selection order");
-                                        ui.radio_value(&mut so, 1, "Name A→Z");
-                                        ui.radio_value(&mut so, 2, "Name Z→A");
-                                        ui.radio_value(&mut so, 3, "Newest");
-                                        ui.radio_value(&mut so, 4, "Oldest");
-                                    });
-                                    if so != self.sort_mode {
-                                        self.sort_mode = so;
-                                        self.save_settings();
-                                    }
-                                    ui.label(
-                                        egui::RichText::new("Applies to files opened after the change; name sorting is natural (img2 before img10).")
-                                            .weak()
-                                            .size(11.0),
-                                    );
-                                });
-                                ui.collapsing("Updates", |ui| {
-                                    let ac = ui.checkbox(
-                                        &mut self.update_auto,
-                                        "Check for updates at launch",
-                                    );
-                                    if ac.changed() {
-                                        self.save_settings();
-                                    }
-                                    ac.on_hover_text(
-                                        "Quietly asks GitHub whether a newer lumo release exists.\
-                                         \nNothing is downloaded without your click.",
-                                    );
-                                    ui.separator();
-                                    ui.label(format!(
-                                        "This build: v{}",
-                                        env!("CARGO_PKG_VERSION")
-                                    ));
-                                    match self.update_state.clone() {
-                                        UpdateState::Idle => {
-                                            if ui.button("Check for updates").clicked() {
-                                                self.start_update_check(ui.ctx());
-                                            }
-                                        }
-                                        UpdateState::Checking => {
-                                            ui.horizontal(|ui| {
-                                                ui.spinner();
-                                                ui.label("Checking…");
-                                            });
-                                        }
-                                        UpdateState::Latest => {
-                                            ui.label("You have the latest version ✓");
-                                            if ui.button("Check again").clicked() {
-                                                self.start_update_check(ui.ctx());
-                                            }
-                                        }
-                                        UpdateState::Available { version, url, size } => {
-                                            if url.is_empty() {
-                                                ui.label(format!(
-                                                    "Update {version} is available (no {} build — install it manually).",
-                                                    crate::update::asset_name()
-                                                ));
-                                                if ui.button("Open the releases page").clicked() {
-                                                    crate::update::open_releases_page();
-                                                }
-                                            } else {
-                                                ui.label(format!(
-                                                    "Update {} available ({:.1} MB)",
-                                                    version,
-                                                    size as f32 / 1024.0 / 1024.0
-                                                ));
-                                                if ui
-                                                    .button(format!("Download & install {version}"))
-                                                    .clicked()
-                                                {
-                                                    self.start_update_download(
-                                                        ui.ctx(),
-                                                        url,
-                                                        size,
-                                                    );
-                                                }
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        "Replaces lumo.exe in place; you then restart lumo.",
-                                                    )
-                                                    .weak()
-                                                    .size(11.0),
-                                                );
-                                            }
-                                        }
-                                        UpdateState::Downloading { done, total } => {
-                                            let frac = if total > 0 {
-                                                done as f32 / total as f32
-                                            } else {
-                                                0.0
-                                            };
-                                            ui.add(
-                                                egui::ProgressBar::new(frac.clamp(0.0, 1.0))
-                                                    .show_percentage(),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new("Downloading update…")
-                                                    .weak()
-                                                    .size(11.0),
-                                            );
-                                        }
-                                        UpdateState::Ready => {
-                                            ui.label("Update installed ✓");
-                                            ui.label(
-                                                egui::RichText::new("Restart lumo to run the new version.")
-                                                    .weak()
-                                                    .size(11.0),
-                                            );
-                                            if ui.button("Restart now").clicked() {
-                                                self.restart_into_update(ui.ctx());
-                                            }
-                                        }
-                                        UpdateState::Failed(e) => {
-                                            ui.colored_label(egui::Color32::LIGHT_RED, format!("Update failed: {e}"));
-                                            if ui.button("Try again").clicked() {
-                                                self.update_state = UpdateState::Idle;
-                                            }
-                                        }
-                                    }
-                                });
-                            });
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "lumo v{} — image viewer & comic reader",
-                                    env!("CARGO_PKG_VERSION")
-                                ))
-                                .weak()
-                                .size(12.0),
-                            );
-                        });
-
-                    // Paint the gear centered in its button.
-                    let gr = gear.0.rect;
-                    let gf = if gear.0.hovered() {
-                        ui.visuals().widgets.hovered.fg_stroke.color
-                    } else {
-                        ui.visuals().widgets.inactive.fg_stroke.color
-                    };
-                    icons::paint(ui.painter(), gr.shrink(3.0), icons::Icon::Gear, gf);
-                });
-
-                info_left
+                ui.label(egui::RichText::new("lumo").size(16.0).strong());
+                if let Some(name) = file_name {
+                    ui.label(egui::RichText::new("·").size(14.0).color(weak));
+                    let shown = truncate_file_name(&name, TITLE_FILE_NAME_LIMIT);
+                    ui.label(egui::RichText::new(&shown).size(13.0).color(weak))
+                        .on_hover_text(&name);
+                }
             });
-            let row_rect = row.response.rect;
-            let info_left = row.inner;
 
-            // centered file label, drawn directly so it survives narrow windows
-            let info = self.file_info_text();
-            if !info.is_empty() {
-                let weak = Color32::from_rgba_unmultiplied(185, 185, 185, 255);
-                let info_right = row_rect.max.x - 48.0;
-                if info_right > info_left {
-                    let c = Pos2::new(
-                        (info_left + info_right) * 0.5,
-                        row_rect.center().y,
-                    );
-                    ui.painter().text(
-                        c,
-                        Align2::CENTER_CENTER,
-                        info,
-                        egui::FontId::proportional(13.5),
-                        weak,
-                    );
-                }
-            }
+            // ---- row 2: menu bar
+            ui.add_space(1.0);
+            egui::MenuBar::new()
+                .config(Self::menu_config())
+                .ui(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    self.menu_file(ui);
+                    self.menu_view(ui);
+                    self.menu_edit(ui);
+                    self.menu_adjustments(ui);
+                    self.menu_tools(ui);
+                    self.menu_about(ui);
+                });
 
-            // ---- row 2: slim icon strip
+            // ---- row 3: slim icon strip (unchanged)
             ui.horizontal(|ui| {
                 ui.add_space(2.0);
                 // (icon buttons are a method on Self below — borrowing self
@@ -2320,6 +1839,529 @@ impl Lumo {
         }
     }
 
+    // ------------------------------------------------------- menus
+
+    /// Menus stay open while settings are changed; action items close them
+    /// explicitly via `ui.close()`.
+    fn menu_config() -> egui::containers::menu::MenuConfig {
+        egui::containers::menu::MenuConfig::default()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    }
+
+    fn menu_button(
+        ui: &mut egui::Ui,
+        label: &str,
+        add: impl FnOnce(&mut egui::Ui),
+    ) {
+        let _ = egui::containers::menu::MenuButton::new(label)
+            .config(Self::menu_config())
+            .ui(ui, add);
+    }
+
+    fn menu_action(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: Action) {
+        if ui.button(Self::menu_label(action)).clicked() {
+            self.do_action(ctx, action);
+            ui.close();
+        }
+    }
+
+    fn menu_file(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "File", |ui| {
+            self.menu_action(ui, &ctx, Action::Open);
+            self.menu_action(ui, &ctx, Action::Save);
+            self.menu_action(ui, &ctx, Action::SaveAs);
+            ui.separator();
+            ui.menu_button("Files & startup", |ui| self.settings_files(ui));
+            ui.separator();
+            self.menu_action(ui, &ctx, Action::Exit);
+        });
+    }
+
+    fn menu_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "View", |ui| {
+            self.menu_action(ui, &ctx, Action::Fit);
+            self.menu_action(ui, &ctx, Action::ZoomIn);
+            self.menu_action(ui, &ctx, Action::ZoomOut);
+            self.menu_action(ui, &ctx, Action::Zoom100);
+            ui.separator();
+            self.menu_action(ui, &ctx, Action::Fullscreen);
+            self.menu_action(ui, &ctx, Action::Slideshow);
+            ui.separator();
+            ui.menu_button("Appearance", |ui| self.settings_look(ui));
+            ui.menu_button("Window & fullscreen", |ui| self.settings_window(ui));
+            ui.menu_button("Slideshow timing", |ui| self.settings_slideshow(ui));
+        });
+    }
+
+    fn menu_edit(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "Edit", |ui| {
+            self.menu_action(ui, &ctx, Action::Undo);
+            ui.separator();
+            self.menu_action(ui, &ctx, Action::RotateL);
+            self.menu_action(ui, &ctx, Action::RotateR);
+            self.menu_action(ui, &ctx, Action::FlipH);
+            self.menu_action(ui, &ctx, Action::FlipV);
+            self.menu_action(ui, &ctx, Action::Crop);
+            ui.separator();
+            self.menu_action(ui, &ctx, Action::Copy);
+        });
+    }
+
+    fn menu_adjustments(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "Adjustments", |ui| {
+            self.menu_action(ui, &ctx, Action::Panel);
+            ui.separator();
+            self.menu_action(ui, &ctx, Action::Grayscale);
+            self.menu_action(ui, &ctx, Action::Sharpen);
+        });
+    }
+
+    fn menu_tools(&mut self, ui: &mut egui::Ui) {
+        Self::menu_button(ui, "Tools", |ui| {
+            ui.menu_button("Reading", |ui| self.settings_reading(ui));
+            ui.menu_button("Memory & cache", |ui| self.settings_memory(ui));
+        });
+    }
+
+    fn menu_about(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "About", |ui| {
+            ui.set_min_width(300.0);
+            ui.label(egui::RichText::new("lumo").strong().size(16.0));
+            ui.label(
+                egui::RichText::new(format!(
+                    "v{} — image viewer & comic reader",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .weak()
+                .size(12.0),
+            );
+            ui.label(
+                egui::RichText::new("MIT License · Copyright (c) 2026 alphaq0099")
+                    .weak()
+                    .size(11.0),
+            );
+            ui.separator();
+            let ac = ui.checkbox(
+                &mut self.update_auto,
+                "Check for updates at launch",
+            );
+            if ac.changed() {
+                self.save_settings();
+            }
+            ac.on_hover_text(
+                "Quietly asks GitHub whether a newer lumo release exists.\n\
+                 Nothing is downloaded without your click.",
+            );
+            match self.update_state.clone() {
+                UpdateState::Idle => self.menu_action(ui, &ctx, Action::CheckUpdates),
+                UpdateState::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking…");
+                    });
+                }
+                UpdateState::Latest => {
+                    ui.label("You have the latest version ✓");
+                    if ui.button("Check again").clicked() {
+                        self.start_update_check(ui.ctx());
+                    }
+                }
+                UpdateState::Available { version, url, size } => {
+                    if url.is_empty() {
+                        ui.label(format!(
+                            "Update {version} is available (no {} build — install it manually).",
+                            crate::update::asset_name()
+                        ));
+                        if ui.button("Open the releases page").clicked() {
+                            crate::update::open_releases_page();
+                            ui.close();
+                        }
+                    } else {
+                        ui.label(format!(
+                            "Update {} available ({:.1} MB)",
+                            version,
+                            size as f32 / 1024.0 / 1024.0
+                        ));
+                        if ui
+                            .button(format!("Download & install {version}"))
+                            .clicked()
+                        {
+                            self.start_update_download(ui.ctx(), url, size);
+                        }
+                        ui.label(
+                            egui::RichText::new(
+                                "Replaces lumo.exe in place; you then restart lumo.",
+                            )
+                            .weak()
+                            .size(11.0),
+                        );
+                    }
+                }
+                UpdateState::Downloading { done, total } => {
+                    let frac = if total > 0 {
+                        done as f32 / total as f32
+                    } else {
+                        0.0
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(frac.clamp(0.0, 1.0)).show_percentage(),
+                    );
+                    ui.label(
+                        egui::RichText::new("Downloading update…").weak().size(11.0),
+                    );
+                }
+                UpdateState::Ready => {
+                    ui.label("Update installed ✓");
+                    ui.label(
+                        egui::RichText::new("Restart lumo to run the new version.")
+                            .weak()
+                            .size(11.0),
+                    );
+                    if ui.button("Restart now").clicked() {
+                        self.restart_into_update(ui.ctx());
+                        ui.close();
+                    }
+                }
+                UpdateState::Failed(e) => {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!("Update failed: {e}"),
+                    );
+                    if ui.button("Try again").clicked() {
+                        self.update_state = UpdateState::Idle;
+                    }
+                }
+            }
+            ui.separator();
+            if ui.button("Open releases page").clicked() {
+                crate::update::open_releases_page();
+                ui.close();
+            }
+        });
+    }
+
+    // ------------------------------------------------------- settings menus
+
+    fn settings_reading(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        let wp = ui.checkbox(&mut self.wheel_pages, "Mouse wheel turns pages");
+        if wp.changed() {
+            self.save_settings();
+        }
+        wp.on_hover_text(
+            "On: the wheel flips to the next/previous page (one notch =\n\
+             one page) and Ctrl+wheel zooms.\n\
+             Off: the wheel zooms.",
+        );
+        ui.label(egui::RichText::new("Wheel zoom per notch").weak().size(12.0));
+        let zr = ui
+            .add(
+                egui::DragValue::new(&mut self.wheel_zoom_pct)
+                    .speed(0.5)
+                    .range(1.0..=80.0)
+                    .suffix("%"),
+            )
+            .on_hover_text(
+                "How much one scroll-wheel notch zooms in/out.\n\
+                 Drag sideways to change.",
+            );
+        if zr.changed() {
+            self.save_settings();
+        }
+        let rz = ui.checkbox(&mut self.remember_zoom, "Remember zoom between pages");
+        if rz.changed() {
+            self.save_settings();
+        }
+        rz.on_hover_text(
+            "On: flipping pages keeps your zoom level and pan position.\n\
+             Off: every page opens fitted to the window.",
+        );
+        ui.label(egui::RichText::new("Fit mode").weak().size(12.0));
+        let mut fm = self.fit_mode.clamp(0, 2);
+        let f0 = ui.radio_value(&mut fm, 0, "Whole image");
+        let f1 = ui.radio_value(&mut fm, 1, "Width");
+        let f2 = ui.radio_value(&mut fm, 2, "Height");
+        if fm != self.fit_mode {
+            self.fit_mode = fm;
+            self.save_settings();
+        }
+        let _ = (f0, f1, f2);
+        ui.label(
+            egui::RichText::new("Fit width / height suits tall comic pages.")
+                .weak()
+                .size(11.0),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Auto-scroll speed");
+            let aspd = ui
+                .add(
+                    egui::DragValue::new(&mut self.autoscroll_speed)
+                        .speed(0.05)
+                        .range(0.05..=3.0)
+                        .suffix(" ×/s"),
+                )
+                .on_hover_text(
+                    "Speed of the steady scroll when you HOLD ↓ or ↑\n\
+                     (works when the page is taller than the window,\n\
+                     e.g. fit-width). Value is in view-heights per second.",
+                );
+            if aspd.changed() {
+                self.save_settings();
+            }
+        });
+    }
+
+    fn settings_memory(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        let lm = ui.checkbox(&mut self.low_memory, "Low memory mode");
+        if lm.changed() {
+            self.prefetch_blocked.clear();
+            self.save_settings();
+        }
+        lm.on_hover_text(
+            "Keep only the page you are on and its immediate\n\
+             neighbours decoded. Everything else is dropped as you\n\
+             leave it, so memory stays flat no matter how long the\n\
+             queue is. Flipping back far re-decodes (a brief spinner).",
+        );
+        ui.horizontal(|ui| {
+            ui.label("RAM cache");
+            let cm = ui
+                .add(
+                    egui::DragValue::new(&mut self.cache_mb)
+                        .speed(8.0)
+                        .range(32.0..=2048.0)
+                        .suffix(" MB"),
+                )
+                .on_hover_text(
+                    "How many decoded pages to keep around. Lower = less\n\
+                     RAM, more re-decoding when you flip back.",
+                );
+            if cm.changed() {
+                self.prefetch_blocked.clear();
+                self.save_settings();
+            }
+        });
+    }
+
+    fn settings_look(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(230.0);
+        let th = ui.checkbox(&mut self.theme_light, "Light theme");
+        if th.changed() {
+            self.save_settings();
+            ui.ctx().set_theme(if self.theme_light {
+                egui::ThemePreference::Light
+            } else {
+                egui::ThemePreference::Dark
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("View background");
+            let mut col = Self::bg_color(self.view_bg);
+            let ce = ui.color_edit_button_srgba(&mut col);
+            if ce.changed() {
+                self.view_bg =
+                    ((col.r() as u32) << 16) | ((col.g() as u32) << 8) | (col.b() as u32);
+                self.save_settings();
+            }
+            ce.on_hover_text("The area around the image (page gaps and borders).");
+        });
+        let sm = ui.checkbox(&mut self.smooth_scale, "Smooth (antialiased) scaling");
+        if sm.changed() {
+            self.save_settings();
+        }
+        sm.on_hover_text(
+            "On: soft, smooth rendering.\n\
+             Off: pixelated 1:1 pixels — crisp for manga text at high zoom.",
+        );
+        ui.label(egui::RichText::new("Zoom overlay size").weak().size(12.0));
+        let zs = ui
+            .add(
+                egui::DragValue::new(&mut self.zoom_overlay_size)
+                    .speed(2.0)
+                    .range(30.0..=150.0)
+                    .suffix("%"),
+            )
+            .on_hover_text(
+                "Size of the big zoom-percentage number that appears\n\
+                 at the bottom of the image while you zoom.\n\
+                 Drag sideways to change.",
+            );
+        if zs.changed() {
+            self.save_settings();
+            self.zoom_flash = Some(Instant::now());
+        }
+    }
+
+    fn settings_window(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(280.0);
+        let rw = ui.checkbox(
+            &mut self.remember_win,
+            "Remember window size and position",
+        );
+        if rw.changed() {
+            self.save_settings();
+        }
+        rw.on_hover_text("Saved when you close lumo; restored on the next launch.");
+        let sf = ui.checkbox(&mut self.start_fs, "Start in fullscreen");
+        if sf.changed() {
+            self.save_settings();
+        }
+        sf.on_hover_text("lumo opens in fullscreen next launch.");
+        ui.separator();
+        ui.label(egui::RichText::new("Fullscreen").weak().size(11.0));
+        ui.horizontal(|ui| {
+            ui.label("Hide bars after");
+            let hs = ui
+                .add(
+                    egui::DragValue::new(&mut self.chrome_hide_secs)
+                        .speed(0.1)
+                        .range(0.0..=10.0)
+                        .suffix(" s"),
+                )
+                .on_hover_text(
+                    "How long the menu/icon bars stay visible in\n\
+                     fullscreen after the mouse last moved.\n\
+                     0 = hide immediately (the slide-out animation\n\
+                     still plays).",
+                );
+            if hs.changed() {
+                self.save_settings();
+            }
+        });
+        let fm = ui.checkbox(
+            &mut self.fs_mask,
+            "Clean switch (hide window during the change)",
+        );
+        if fm.changed() {
+            self.save_settings();
+        }
+        fm.on_hover_text(
+            "Windows shows ghosting or a black flash while it resizes\n\
+             the window for fullscreen. With this on, lumo hides the\n\
+             window for the moment the switch takes, so the change\n\
+             looks like a clean blink. Uncheck if the keyboard seems\n\
+             unresponsive after a switch (clicking fixes focus).",
+        );
+        let df = ui.checkbox(
+            &mut self.dbl_fs,
+            "Double-click toggles fullscreen",
+        );
+        if df.changed() {
+            self.save_settings();
+        }
+        df.on_hover_text(
+            "On: double-clicking the image enters or leaves fullscreen.\n\
+             Off: double-clicking switches between fit and 100%.\n\
+             (Keys 0 / 1 still switch fit and 100% either way.)",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Hide mouse cursor after");
+            let hc = ui
+                .add(
+                    egui::DragValue::new(&mut self.hide_cursor_secs)
+                        .speed(0.1)
+                        .range(0.0..=10.0)
+                        .suffix(" s"),
+                )
+                .on_hover_text(
+                    "Fullscreen only: fade the mouse pointer away after\n\
+                     this many seconds without moving. 0 = keep visible.\n\
+                     Moving the mouse brings it (and the bars) back.",
+                );
+            if hc.changed() {
+                self.save_settings();
+            }
+        });
+    }
+
+    fn settings_slideshow(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        ui.horizontal(|ui| {
+            ui.label("Advance every");
+            let ss = ui
+                .add(
+                    egui::DragValue::new(&mut self.slide_secs)
+                        .speed(0.5)
+                        .range(0.5..=120.0)
+                        .suffix(" s"),
+                )
+                .on_hover_text(
+                    "Time each page stays on screen in the slideshow.\n\
+                     Start/stop with S or the View menu.",
+                );
+            if ss.changed() {
+                self.save_settings();
+            }
+        });
+        let sl = ui.checkbox(&mut self.slide_loop, "Loop back to the start");
+        if sl.changed() {
+            self.save_settings();
+        }
+        sl.on_hover_text(
+            "On: the slideshow restarts from the first page after the\n\
+             last. Off: it stops at the end.",
+        );
+        ui.label(
+            egui::RichText::new("S starts/stops · Esc stops")
+                .weak()
+                .size(11.0),
+        );
+    }
+
+    fn settings_files(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(250.0);
+        let rl = ui.checkbox(&mut self.reopen_last, "Reopen last files at launch");
+        if rl.changed() {
+            self.save_settings();
+        }
+        rl.on_hover_text(
+            "When lumo is started without files, it reopens what you\n\
+             had open when you last closed it.",
+        );
+        ui.horizontal(|ui| {
+            ui.label("JPEG save quality");
+            let jq = ui
+                .add(
+                    egui::DragValue::new(&mut self.jpeg_q)
+                        .speed(1.0)
+                        .range(1.0..=100.0),
+                )
+                .on_hover_text(
+                    "Quality used when saving .jpg/.jpeg files\n\
+                     (Save / Save As). 92 is a good default.",
+                );
+            if jq.changed() {
+                self.save_settings();
+            }
+        });
+        ui.label(egui::RichText::new("Sort opened files").weak().size(12.0));
+        let mut so = self.sort_mode.clamp(0, 4);
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut so, 0, "Selection order");
+            ui.radio_value(&mut so, 1, "Name A→Z");
+            ui.radio_value(&mut so, 2, "Name Z→A");
+            ui.radio_value(&mut so, 3, "Newest");
+            ui.radio_value(&mut so, 4, "Oldest");
+        });
+        if so != self.sort_mode {
+            self.sort_mode = so;
+            self.save_settings();
+        }
+        ui.label(
+            egui::RichText::new(
+                "Applies to files opened after the change; name sorting is natural (img2 before img10).",
+            )
+            .weak()
+            .size(11.0),
+        );
+    }
+
     /// One 26-px vector-icon button in the slim actions row. Borrows `self`
     /// only for the call, so it may be interleaved with other `self` uses.
     fn icon_btn(&mut self, ui: &mut egui::Ui, icon: icons::Icon, tip: &str, action: Action) {
@@ -2367,6 +2409,8 @@ impl Lumo {
             Action::Copy => "Copy image  (Ctrl+C)",
             Action::Exit => "Exit  (Alt+F4)",
             Action::Fit => "Fit  (0)",
+            Action::ZoomIn => "Zoom in  (+)",
+            Action::ZoomOut => "Zoom out  (-)",
             Action::Zoom100 => "100%  (1)",
             Action::Panel => "Adjust panel  (P)",
             Action::Fullscreen => "Fullscreen  (F11)",
@@ -2381,27 +2425,6 @@ impl Lumo {
             Action::Sharpen => "Sharpen",
             Action::Undo => "Undo  (Ctrl+Z)",
             _ => "???",
-        }
-    }
-
-    /// File identity shown centered in the menu row.
-    fn file_info_text(&self) -> String {
-        match self.doc() {
-            Some(d) => {
-                let pos = format!(
-                    "{} · file {}/{} · page {}/{}",
-                    d.label,
-                    self.cur_doc + 1,
-                    self.docs.len(),
-                    self.cur_page + 1,
-                    self.pages().max(1),
-                );
-                match d.error {
-                    Some(ref e) => format!("{pos} — {e}"),
-                    None => pos,
-                }
-            }
-            None => String::new(),
         }
     }
 
@@ -3639,7 +3662,16 @@ impl eframe::App for Lumo {
 
 #[cfg(test)]
 mod tests {
-    use super::nat_cmp;
+    use super::{nat_cmp, truncate_file_name};
+
+    #[test]
+    fn title_file_name_limit() {
+        assert_eq!(truncate_file_name("short.png", 10), "short.png");
+        assert_eq!(truncate_file_name("0123456789.png", 10), "0123456789...");
+        // Counts characters, not bytes, and never splits a multi-byte char.
+        assert_eq!(truncate_file_name("éééééé", 3), "ééé...");
+        assert_eq!(truncate_file_name("ééé", 3), "ééé");
+    }
 
     #[test]
     fn natural_order() {
