@@ -11,6 +11,7 @@ pub(super) struct Desktop {
     pub(super) library: bool,
     pub(super) strip: bool,
     history: bool,
+    pub(super) compare: bool,
     linked: bool,
     recent: Vec<PageKey>,
     favorites: Vec<PageKey>,
@@ -92,6 +93,7 @@ pub(super) fn fonts(ctx: &egui::Context) {
             style.visuals.window_fill = Color32::from_rgb(34, 37, 43);
             style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 59, 68);
         }
+        style.animation_time = 0.20;
         style.spacing.menu_margin = egui::Margin::same(6);
         style.spacing.button_padding = Vec2::new(8., 5.);
         style.spacing.scroll.bar_width = 5.;
@@ -491,20 +493,20 @@ impl Lumo {
                 });
         });
     }
-    pub(super) fn library_panel(&mut self, root: &mut Ui) {
+    pub(super) fn library_panel(&mut self, root: &mut Ui, allowed: bool) {
         let reading = self.desktop.reader;
-        if !(if reading {
-            self.desktop.pages
-        } else {
-            self.desktop.library
-        }) {
-            return;
-        }
+        let want = allowed
+            && if reading {
+                self.desktop.pages
+            } else {
+                self.desktop.library
+            };
+        let mut open = want;
         Panel::left("library")
             .default_size(210.)
             .min_size(150.)
             .max_size(320.)
-            .show(root, |ui| {
+            .show_collapsible(root, &mut open, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 3.);
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.);
@@ -654,6 +656,13 @@ impl Lumo {
                     }
                 });
             });
+        if want != open {
+            if reading {
+                self.desktop.pages = open;
+            } else {
+                self.desktop.library = open;
+            }
+        }
     }
     fn doc_link(&mut self, ui: &mut Ui, key: PageKey) {
         let label = &self.docs[key.0].label;
@@ -763,18 +772,17 @@ impl Lumo {
     }
     pub(super) fn studio(&mut self, root: &mut Ui) {
         let reading = self.desktop.reader;
-        if !(if reading {
+        let want = if reading {
             self.desktop.settings
         } else {
             self.panel_open
-        }) {
-            return;
-        }
+        };
+        let mut open = want;
         Panel::right("studio")
             .default_size(238.)
             .min_size(208.)
             .max_size(340.)
-            .show(root, |ui| {
+            .show_collapsible(root, &mut open, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 3.);
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.);
@@ -810,19 +818,79 @@ impl Lumo {
                     ui.separator();
                     section(ui, "Presets", false, |ui| {
                         ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
-                            for (label, temp, vibrance, sat) in [
-                                ("Natural", 0, 0, 0),
-                                ("Warm light", 25, 12, 0),
-                                ("Cool tones", -25, 8, 0),
-                                ("Monochrome", 0, 0, -100),
-                            ] {
-                                if command(ui, 0, label, false) {
-                                    self.adjust = Adjust {
-                                        tone: [0, 0, temp, 0, vibrance],
-                                        saturation: sat,
-                                        ..Default::default()
-                                    };
-                                }
+                            let choices = [
+                                ("Natural", Icon::Leaf, [117, 198, 162], 0, 0, 0),
+                                ("Warm light", Icon::Sun, [255, 184, 95], 25, 12, 0),
+                                ("Cool tones", Icon::Snow, [120, 190, 255], -25, 8, 0),
+                                ("Monochrome", Icon::Mono, [180, 185, 199], 0, 0, -100),
+                            ];
+                            for pair in choices.chunks(2) {
+                                ui.horizontal(|ui| {
+                                    let width =
+                                        (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+                                    for &(label, icon, [r, g, b], temp, vibrance, sat) in pair {
+                                        let preset = Adjust {
+                                            tone: [0, 0, temp, 0, vibrance],
+                                            saturation: sat,
+                                            ..Default::default()
+                                        };
+                                        let active = self.adjust == preset && ui.is_enabled();
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(width, 36.),
+                                            Sense::click(),
+                                        );
+                                        let color = if ui.visuals().dark_mode {
+                                            Color32::from_rgb(r, g, b)
+                                        } else {
+                                            Color32::from_rgb(r / 2, g / 2, b / 2)
+                                        };
+                                        let paint = ui.painter();
+                                        paint.rect_filled(
+                                            rect,
+                                            6.,
+                                            color.gamma_multiply(if active {
+                                                0.18
+                                            } else if resp.hovered() {
+                                                0.15
+                                            } else {
+                                                0.075
+                                            }),
+                                        );
+                                        paint.rect_stroke(
+                                            rect,
+                                            6.,
+                                            Stroke::new(
+                                                1.,
+                                                color.gamma_multiply(if active {
+                                                    0.8
+                                                } else {
+                                                    0.24
+                                                }),
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        glyph(
+                                            ui,
+                                            rect.left_center() + Vec2::new(14., 0.),
+                                            icon,
+                                            15.,
+                                            color,
+                                        );
+                                        paint.text(
+                                            rect.left_center() + Vec2::new(26., 0.),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            egui::FontId::proportional(
+                                                ((width - 34.) / 6.55).clamp(9., 12.),
+                                            ),
+                                            ui.visuals().text_color(),
+                                        );
+                                        if resp.clicked() {
+                                            self.adjust = preset;
+                                            self.desktop.compare = false;
+                                        }
+                                    }
+                                });
                             }
                         });
                     });
@@ -880,14 +948,35 @@ impl Lumo {
                                 ],
                                 [
                                     (Icon::Detail, "Sharpen", Action::Sharpen),
-                                    (Icon::Mono, "B&W", Action::Grayscale),
+                                    (
+                                        Icon::Focus,
+                                        if self.desktop.compare {
+                                            "Edited"
+                                        } else {
+                                            "Compare"
+                                        },
+                                        Action::Compare,
+                                    ),
                                 ],
                             ] {
                                 ui.horizontal(|ui| {
                                     let w =
                                         (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
                                     for (icon, label, a) in pair {
-                                        if item(ui, icon, label, w, false, true).clicked() {
+                                        let compare = matches!(a, Action::Compare);
+                                        let mut response = item(
+                                            ui,
+                                            icon,
+                                            label,
+                                            w,
+                                            compare && self.desktop.compare,
+                                            true,
+                                        );
+                                        if compare {
+                                            response = response
+                                                .on_hover_text("Toggle original and edited image");
+                                        }
+                                        if response.clicked() {
                                             self.do_action(ui.ctx(), a);
                                         }
                                     }
@@ -980,6 +1069,13 @@ impl Lumo {
                     });
                 });
             });
+        if want != open {
+            if reading {
+                self.desktop.settings = open;
+            } else {
+                self.panel_open = open;
+            }
+        }
     }
     // An album is its own sequence. Individual images follow the explicit selection.
     fn sequence_len(&self) -> usize {
@@ -1011,6 +1107,8 @@ impl Lumo {
     pub(super) fn desktop_tick(&mut self, ctx: &egui::Context) {
         let k = self.key();
         if self.doc().is_some() && self.desktop.recent.first() != Some(&k) {
+            let label = truncate_file_name(&self.docs[k.0].label, TITLE_FILE_NAME_LIMIT);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{label}  —  lumo")));
             self.desktop.recent.retain(|x| *x != k);
             self.desktop.recent.insert(0, k);
             self.desktop.recent.truncate(50);
@@ -1087,17 +1185,14 @@ impl Lumo {
         None
     }
     pub(super) fn filmstrip(&mut self, root: &mut Ui) {
-        if self.desktop.reader
-            || !self.desktop.strip
-            || self.sequence_len() == 0
-            || root.available_height() < 260.
-        {
+        if self.desktop.reader || self.sequence_len() == 0 || root.available_height() < 260. {
             return;
         }
+        let mut open = self.desktop.strip;
         Panel::bottom("filmstrip")
             .exact_size(96.)
             .resizable(false)
-            .show(root, |ui| {
+            .show_collapsible(root, &mut open, |ui| {
                 let len = self.sequence_len();
                 let current = self.sequence_index();
                 let step = 106.;

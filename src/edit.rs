@@ -18,7 +18,6 @@ pub enum EditOp {
     /// -100..=100 (0 = unchanged, -100 = grayscale, +100 = double saturation)
     Saturation(i32),
     Tone([i32; 5]),
-    Grayscale,
     Sharpen,
 }
 
@@ -49,7 +48,6 @@ fn apply_one(img: &DynamicImage, op: EditOp) -> DynamicImage {
         EditOp::Contrast(v) => contrast(img, v),
         EditOp::Saturation(v) => saturation(img, v as f32 / 100.0),
         EditOp::Tone(values) => tone(img,values),
-        EditOp::Grayscale => img.grayscale(),
         EditOp::Sharpen => {
             const K: [f32; 9] = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0];
             img.filter3x3(&K)

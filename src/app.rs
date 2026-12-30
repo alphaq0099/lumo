@@ -482,6 +482,8 @@ impl Lumo {
 
     /// Cleanup when the shown page changes (keeps zoom when the setting says so).
     fn page_changed(&mut self) {
+        self.desktop.compare=false;
+        self.zoom_flash=None;
         self.desktop.histogram = None;
         self.desktop.resize = None;
         // A new page means new neighbours: pages the cache cap blocked for
@@ -514,7 +516,7 @@ impl Lumo {
         self.zoom = Zoom::Fit;
         self.pan = Vec2::ZERO;
         self.zoom_anim = None;
-        self.zoom_flash = Some(Instant::now());
+        self.zoom_flash = None;
         self.crop_mode = false;
         self.crop_start = None;
         self.crop_rect = None;
@@ -1361,6 +1363,7 @@ impl Lumo {
     }
 
     fn do_action(&mut self, ctx: &egui::Context, a: Action) {
+        if !matches!(a,Action::Compare) {self.desktop.compare=false;}
         match a {
             Action::Next => self.next_page(),
             Action::Prev => self.prev_page(),
@@ -1390,7 +1393,7 @@ impl Lumo {
             Action::RotateR => self.push_op(EditOp::Rotate90),
             Action::FlipH => self.push_op(EditOp::FlipH),
             Action::FlipV => self.push_op(EditOp::FlipV),
-            Action::Grayscale => self.push_op(EditOp::Grayscale),
+            Action::Compare => { self.desktop.compare = !self.desktop.compare; self.crop_mode=false; },
             Action::Sharpen => self.push_op(EditOp::Sharpen),
             Action::Crop => {
                 self.crop_mode = !self.crop_mode;
@@ -1519,6 +1522,7 @@ impl Lumo {
     fn best_texture_size(&self, _ctx: &egui::Context) -> Option<Vec2> {
         let key = self.key();
         let e = self.cache.get(&key)?;
+        if self.desktop.compare {return e.dims.map(|(w,h)|Vec2::new(w as f32,h as f32));}
         if let Some((_, img)) = e.edited.as_ref() {
             return Some(Vec2::new(img.width() as f32, img.height() as f32));
         }
@@ -1588,7 +1592,7 @@ impl Lumo {
             return Prepared::Failed(f);
         }
 
-        let ops = self.effective_ops(key);
+        let ops = if self.desktop.compare {Vec::new()}else{self.effective_ops(key)};
         let sig = edit::signature(&ops);
 
         // On a clean view (no edits, Adjust panel closed) the decoded pixels
@@ -1837,12 +1841,6 @@ impl Lumo {
                     self.menu_about(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if desktop::item(ui,icons::Icon::Book,"Reader",86.,false,true).clicked(){self.toggle_reader();}
-                        if let Some(d)=self.doc(){
-                            if ui.available_width()>60.{
-                            ui.add_space(6.);
-                            ui.weak(truncate_file_name(&d.label,TITLE_FILE_NAME_LIMIT.min((ui.available_width()/10.) as usize))).on_hover_text(d.path.display().to_string());
-                            }
-                        }
                     });
 
                 });
@@ -1906,7 +1904,10 @@ impl Lumo {
                 ui.add_enabled_ui(can_redo, |ui|self.icon_btn(ui, icons::Icon::Redo, "Redo (Ctrl+Y or Ctrl+Shift+Z)", Action::Redo));
                 self.icon_btn(ui, icons::Icon::Open, "Open files (Ctrl+O)", Action::Open);
                 self.icon_btn(ui, icons::Icon::Save, "Save a copy", Action::SaveAs);
-                ui.add_space(padding + (padding * 0.15).min(20.));
+                // Reserve exactly three buttons and the two intervening gaps.
+                let group_width=90.+2.*ui.spacing().item_spacing.x;
+                let space=ui.max_rect().right()-ui.next_widget_position().x-group_width;
+                if space>0. {ui.add_space(space); }
                 let narrow=ui.max_rect().width()<710.;
                 if desktop::panel_button(ui,0,"Library",self.desktop.library) {
                     self.desktop.library=!self.desktop.library;
@@ -1953,7 +1954,7 @@ impl Lumo {
             Action::Zoom100=>Icon::Focus,Action::Panel=>Icon::Sliders,Action::Fullscreen=>Icon::Max,
             Action::Slideshow=>Icon::Play,Action::CheckUpdates=>Icon::Refresh,Action::RotateL=>Icon::RotateL,
             Action::RotateR=>Icon::RotateR,Action::FlipH=>Icon::FlipH,Action::FlipV=>Icon::FlipV,
-            Action::Crop=>Icon::Crop,Action::Grayscale=>Icon::Mono,Action::Sharpen=>Icon::Detail,
+            Action::Crop=>Icon::Crop,Action::Compare=>Icon::Focus,Action::Sharpen=>Icon::Detail,
             Action::Redo=>Icon::Redo,Action::Undo=>Icon::Undo,_=>Icon::Settings,
         };
         let text=Self::menu_label(action);
@@ -2018,7 +2019,7 @@ impl Lumo {
         Self::menu_button(ui, "Adjustments", |ui| {
             self.menu_action(ui, &ctx, Action::Panel);
             ui.separator();
-            self.menu_action(ui, &ctx, Action::Grayscale);
+
             self.menu_action(ui, &ctx, Action::Sharpen);
         });
     }
@@ -2510,7 +2511,7 @@ impl Lumo {
             Action::FlipH => "Flip horizontal  (Ctrl+H)",
             Action::FlipV => "Flip vertical  (Ctrl+V)",
             Action::Crop => "Crop  (Ctrl+Shift+X)",
-            Action::Grayscale => "Black & white",
+            Action::Compare => "Compare with original",
             Action::Sharpen => "Sharpen",
             Action::Undo => "Undo  (Ctrl+Z)",
             Action::Redo => "Redo  (Ctrl+Y)",
@@ -2687,6 +2688,12 @@ impl Lumo {
         ui.painter().rect_filled(avail, 0.0, Self::bg_color(self.view_bg));
 
         let prepared = self.prepare(&ctx);
+        if self.desktop.compare {
+            let badge=Rect::from_min_size(avail.min+Vec2::splat(12.),Vec2::new(83.,28.));
+            let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::unique("original-badge")));
+            painter.rect_filled(badge,6.,Color32::from_black_alpha(195));
+            painter.text(badge.center(),Align2::CENTER_CENTER,"Original",egui::FontId::proportional(13.),Color32::WHITE);
+        }
         let mut repainted_hints = false;
         let _ = &mut repainted_hints;
 
@@ -2856,6 +2863,7 @@ impl Lumo {
                 //      low opacity, gone after a moment so it never gets in
                 //      the way.
                 if !self.crop_mode {
+                    if matches!(self.zoom, Zoom::Fit) { self.zoom_flash=None; }
                     if let Some(t) = self.zoom_flash {
                         const HOLD: f32 = 0.85;
                         const FADE: f32 = 0.55;
@@ -3243,7 +3251,7 @@ enum Action {
     RotateR,
     FlipH,
     FlipV,
-    Grayscale,
+    Compare,
     Sharpen,
     Crop,
     CropApply,
@@ -3542,15 +3550,15 @@ impl eframe::App for Lumo {
             v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(52,57,65));
         }
         self.topbar(ui);
+        self.desktop.compare &= self.panel_open && !self.desktop.reader && !self.fullscreen;
         self.status(ui);
         if !self.fullscreen {
             let right = if self.desktop.reader { self.desktop.settings } else { self.panel_open };
-            if ui.available_width() >= 710. || !right {
-                self.library_panel(ui);
-            }
+            self.library_panel(ui,ui.available_width() >= 710. || !right);
             let previous=self.adjust;
             self.studio(ui);
             if previous!=self.adjust {
+                self.desktop.compare=false;
                 let key=self.key();
                 self.redo.remove(&key);
                 self.invalidate_edit(key);
