@@ -161,6 +161,10 @@ fn rgba_to_color_image(w: u32, h: u32, raw: &[u8]) -> ColorImage {
 /// Characters of the file name shown in the title row before adding "...".
 const TITLE_FILE_NAME_LIMIT: usize = 40;
 
+/// Version of the on-disk settings layout. Older configs have no version
+/// line, which lets changed defaults apply once after an update.
+const CONFIG_REV: f32 = 1.0;
+
 /// Shorten a file name for the title row without splitting UTF-8 characters.
 fn truncate_file_name(name: &str, limit: usize) -> String {
     let mut chars = name.chars();
@@ -340,13 +344,21 @@ impl Lumo {
 
     pub fn new(docs: Vec<Document>) -> Self {
         let (worker_tx, worker_rx) = decode::spawn();
-        // With no files on the command line and the setting on, restore the
-        // previous session's files.
-        let docs = if docs.is_empty() && Self::load_setting("reopen_last", 1.0) >= 0.5 {
+        // Reopening the previous session is opt-in and off by default. Configs
+        // written before CONFIG_REV existed had the old default saved as on,
+        // so ignore their reopen_last value once and start with it off.
+        let reopen_last = Self::load_setting("config_rev", 0.0) >= CONFIG_REV
+            && Self::load_setting("reopen_last", 0.0) >= 0.5;
+        let docs = if docs.is_empty() && reopen_last {
             Self::load_last_session()
         } else {
             docs
         };
+        if !reopen_last {
+            // Disabled (or ignored from an older config): drop any stale
+            // saved session so it cannot resurface later.
+            Self::clear_last_session();
+        }
         // Window geometry is applied in main.rs before the window is created
         // (win_rect_from_conf); no restore commands needed here.
         let win_rect = None;
@@ -399,7 +411,7 @@ impl Lumo {
             remember_win: Self::load_setting("remember_win", 1.0) >= 0.5,
             start_fs: Self::load_setting("start_fs", 0.0) >= 0.5,
             startup_done: false,
-            reopen_last: Self::load_setting("reopen_last", 1.0) >= 0.5,
+            reopen_last,
             win_rect,
             exit_saved: false,
             jpeg_q: Self::load_setting("jpeg_q", 92.0).clamp(1.0, 100.0),
@@ -595,12 +607,13 @@ impl Lumo {
             let _ = std::fs::create_dir_all(dir);
         }
         let txt = format!(
-            "wheel_zoom_pct = {:.1}\nlow_memory = {}\nchrome_hide_secs = {:.1}\nfs_mask = {}\ndbl_fs = {}\n\
+            "config_rev = {:.0}\nwheel_zoom_pct = {:.1}\nlow_memory = {}\nchrome_hide_secs = {:.1}\nfs_mask = {}\ndbl_fs = {}\n\
              wheel_pages = {}\nremember_zoom = {}\nfit_mode = {}\nautoscroll_speed = {:.2}\n\
              slide_secs = {:.1}\nslide_loop = {}\ntheme_light = {}\nview_bg = {}\nsmooth_scale = {}\n\
              hide_cursor_secs = {:.1}\nremember_win = {}\nstart_fs = {}\nreopen_last = {}\n\
              win_x = {:.0}\nwin_y = {:.0}\nwin_w = {:.0}\nwin_h = {:.0}\n\
              jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\nupdate_check = {}\nzoom_overlay_size = {:.0}\n",
+            CONFIG_REV,
             self.wheel_zoom_pct.round(),
             if self.low_memory { 1 } else { 0 },
             self.chrome_hide_secs.clamp(0.0, 10.0),
@@ -647,6 +660,13 @@ impl Lumo {
             }
         }
         let _ = std::fs::write(dir.join("last.txt"), txt);
+    }
+
+    /// Drop the saved session once reopening is disabled.
+    fn clear_last_session() {
+        let Some(cfg) = Self::config_path() else { return };
+        let Some(dir) = cfg.parent() else { return };
+        let _ = std::fs::remove_file(dir.join("last.txt"));
     }
 
     fn load_last_session() -> Vec<Document> {
@@ -2319,10 +2339,13 @@ impl Lumo {
         let rl = ui.checkbox(&mut self.reopen_last, "Reopen last files at launch");
         if rl.changed() {
             self.save_settings();
+            if !self.reopen_last {
+                Self::clear_last_session();
+            }
         }
         rl.on_hover_text(
-            "When lumo is started without files, it reopens what you\n\
-             had open when you last closed it.",
+            "Off by default. When on and lumo is started without files,\n\
+             it reopens what you had open when you last closed it.",
         );
         ui.horizontal(|ui| {
             ui.label("JPEG save quality");
@@ -3476,6 +3499,8 @@ impl Lumo {
         self.save_settings();
         if self.reopen_last {
             self.save_last_session();
+        } else {
+            Self::clear_last_session();
         }
     }
 

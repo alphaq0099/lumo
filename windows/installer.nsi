@@ -1,6 +1,6 @@
 ; lumo per-user Windows installer (NSIS / Modern UI 2)
 ; Build from the repository root:
-;   makensis -DVERSION=0.3.12 -DFILEVERSION=0.3.12.0 windows/installer.nsi
+;   makensis -DVERSION=0.3.13 -DFILEVERSION=0.3.13.0 windows/installer.nsi
 ; Produces dist/lumo-setup-x64.exe with an uninstaller in the install folder.
 
 Unicode True
@@ -11,10 +11,10 @@ Target amd64-unicode
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.3.12"
+  !define VERSION "0.3.13"
 !endif
 !ifndef FILEVERSION
-  !define FILEVERSION "0.3.12.0"
+  !define FILEVERSION "0.3.13.0"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "${__FILEDIR__}/../dist/lumo.exe"

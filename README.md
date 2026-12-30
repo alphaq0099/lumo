@@ -85,8 +85,7 @@ frame (animation playback is on the roadmap).
 | `PgUp` / `PgDn` | previous / next file in the selection |
 | `Ctrl`+`→` / Ctrl+`←` | previous / next file |
 | `Home` / `End` | first / last page of current file |
-| Mouse wheel | zoom (anchored at cursor), drag to pan |
-| `Mouse wheel` | zoom (anchored at cursor), drag to pan — *or* turn pages if you enable it in ⚙ (then `Ctrl`+wheel zooms) |
+| Mouse wheel | zoom (anchored at cursor), drag to pan — *or* turn pages if you enable it in **Tools → Reading** (then `Ctrl`+wheel zooms) |
 | `0` / `1` | fit to window / 100% |
 | `+` / `-` (`=` / `-`) | zoom in / out |
 | `Ctrl`+`O` | open files (appended to the current selection) |
@@ -96,10 +95,10 @@ frame (animation playback is on the roadmap).
 | `B/W` button / `Ctrl`+`A` *panel* | grayscale, brightness/contrast/saturation panel, resize, sharpen |
 | `Ctrl`+`Z` | undo (per page edit stack) |
 | `Ctrl`+`S` | save — overwrites the original, keeps a one-time `.original.` backup |
-| `Ctrl`+`Shift`+`S` | save as (PNG/JPEG/WebP/TIFF/BMP/TGA/QOI/…, JPEG quality is set in ⚙) |
+| `Ctrl`+`Shift`+`S` | save as (PNG/JPEG/WebP/TIFF/BMP/TGA/QOI/…, JPEG quality is in **File → Files & startup**) |
 | `Ctrl`+`C` | copy image to clipboard |
-| `S` | slideshow — every page advances on a timer (interval and loop in ⚙); `S` or `Esc` stops |
-| hold `↓` / `↑` | autoscroll: the page scrolls steadily (speed in ⚙; great with fit-width) |
+| `S` | slideshow — every page advances on a timer (interval and loop in **View → Slideshow timing**); `S` or `Esc` stops |
+| hold `↓` / `↑` | autoscroll: the page scrolls steadily (speed in **Tools → Reading**; great with fit-width) |
 | `F11` / `F` | fullscreen — image only: the bars hide and reappear for a moment when the mouse moves; `Esc` exits |
 
 The toolbar mirrors the common actions: prev/next, a view-mode button that
@@ -130,42 +129,49 @@ Release builds are shipped uncompressed (not UPX-packed): UPX saves disk space
 but its stub expands the whole executable into private memory at launch, which
 costs tens of MB of RAM on Windows.
 
-## Settings (⚙ in the top bar)
+## Settings (top-bar menus)
 
-Everything is saved to the config file (`%APPDATA%\lumo\lumo.conf` on Windows,
+The top bar has a title row (logo, **lumo**, and the current file name, capped
+at 40 characters with `...`), then the menu row **File · View · Edit ·
+Adjustments · Tools · About**, and the slim icon strip below. Everything is
+saved to the config file (`%APPDATA%\lumo\lumo.conf` on Windows,
 `~/.config/lumo/lumo.conf` on Linux) and restored on the next launch.
 
-**Reading** — mouse wheel turns pages (one notch = one page, `Ctrl`+wheel
-still zooms) · zoom % per wheel notch · remember zoom between pages · fit
-mode (whole image / fit width / fit height — width/height suit tall comic
-pages) · autoscroll speed · low-memory mode · RAM cache size (32–2048 MB).
+**File → Files & startup** — reopen the last files when launched without
+arguments (**off by default**) · JPEG save quality (1–100) · sort order for
+opened files (selection order, name A→Z / Z→A natural so `img2` sorts before
+`img10`, newest or oldest first).
 
-**Fullscreen** — how long the bars stay up after the mouse moves · clean
+**View → Appearance** — light theme · view background color (the area around
+the image) · smooth (antialiased) vs pixelated scaling (pixelated keeps manga
+text crisp at high zoom) · a big, soft zoom-percentage fades in at the bottom
+of the image whenever you zoom, then disappears (its size is adjustable,
+30–150 %).
+
+**View → Window & fullscreen** — remember window size and position · start
+in fullscreen · how long the bars stay up after the mouse moves · clean
 switch (hides the window for the resize moment, masks the Windows ghosting)
 · double-click toggles fullscreen · hide the mouse cursor after N idle
 seconds.
 
-**Slideshow** — advance every N seconds (0.5–120) · loop back to the start ·
-start/stop with `S` or the View menu, `Esc` stops.
+**View → Slideshow timing** — advance every N seconds (0.5–120) · loop back
+to the start · start/stop with `S` or the View menu, `Esc` stops.
 
-**Look** — light theme · view background color (the area around the image) ·
-smooth (antialiased) vs pixelated scaling (pixelated keeps manga text crisp
-at high zoom) · a big, soft zoom-percentage fades in at the bottom of the
-image whenever you zoom, then disappears (its size is adjustable, 30–150 %).
+**Tools → Reading** — mouse wheel turns pages (one notch = one page,
+`Ctrl`+wheel still zooms) · zoom % per wheel notch · remember zoom between
+pages · fit mode (whole image / fit width / fit height — width/height suit
+tall comic pages) · autoscroll speed.
 
-**Startup & files** — remember window size and position · start in
-fullscreen · reopen the last files when launched without arguments · JPEG
-save quality (1–100) · sort order for opened files (selection order, name
-A→Z / Z→A natural so `img2` sorts before `img10`, newest or oldest first).
+**Tools → Memory & cache** — low-memory mode · RAM cache size (32–2048 MB).
 
-**Updates** — "check for updates at launch" (on by default): lumo quietly
+**About** — version and license, "check for updates at launch" (on by
+default), check for updates and install/restart controls. lumo quietly
 asks GitHub whether a newer release exists; when one does, a **⬆ Install
 update** button appears right in the status bar (no menu needed) — one click
 downloads it with a progress bar, then **⟳ Restart to update** relaunches the
 new version with your files still open. Nothing is downloaded until you
-click. There's also *File → Check for updates…* and the same controls in
-this section, with an "Open the releases page" shortcut if you prefer. The
-install replaces `lumo.exe` in place (the running exe is renamed to
+click. The same controls are in **About**, with an "Open the releases page"
+shortcut if you prefer. The install replaces `lumo.exe` in place (the running exe is renamed to
 `lumo.exe.old`, the new one written in its place — no admin rights, works
 for installer, MSI and portable copies); the `.old` backup is cleaned up on
 the next launch.
