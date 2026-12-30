@@ -101,6 +101,7 @@ fn backup_path(p: &Path) -> Option<std::path::PathBuf> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Adjust {
+    pub tone: [i32; 5],
     pub brightness: i32,
     pub contrast: i32,
     pub saturation: i32,
@@ -108,12 +109,12 @@ pub struct Adjust {
 
 impl Default for Adjust {
     fn default() -> Self {
-        Self { brightness: 0, contrast: 0, saturation: 0 }
+        Self { tone: [0;5], brightness: 0, contrast: 0, saturation: 0 }
     }
 }
 
 impl Adjust {
     pub fn is_neutral(&self) -> bool {
-        self.brightness == 0 && self.contrast == 0 && self.saturation == 0
+        self.tone == [0;5] && self.brightness == 0 && self.contrast == 0 && self.saturation == 0
     }
 }

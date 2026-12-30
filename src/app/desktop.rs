@@ -41,19 +41,159 @@ impl Desktop {
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))
 }
-fn row(ui: &mut Ui, label: &str, value: &mut i32) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 103.).max(50.);
-        let response = ui.add(egui::Slider::new(value, -100..=100));
-        if response.double_clicked() || ui.small_button("↺").on_hover_text("Reset").clicked() {
-            *value = 0;
+pub(super) fn fonts(ctx: &egui::Context) {
+    let path = if cfg!(windows) {
+        r"C:\Windows\Fonts\segoeui.ttf"
+    } else {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    };
+    if let Ok(data) = std::fs::read(path) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts
+            .font_data
+            .insert("desktop".into(), Arc::new(egui::FontData::from_owned(data)));
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "desktop".into());
+        ctx.set_fonts(fonts);
+    }
+    ctx.global_style_mut(|style| {
+        for t in [egui::TextStyle::Button, egui::TextStyle::Body] {
+            style
+                .text_styles
+                .insert(t, egui::FontId::proportional(13.5));
         }
     });
 }
+pub(super) fn panel_button(ui: &mut Ui, side: usize, label: &str, active: bool) -> bool {
+    let (r, response) = ui.allocate_exact_size(Vec2::splat(29.), Sense::click());
+    let canvas = ui.painter();
+    if active || response.hovered() {
+        canvas.rect_filled(r, 5., ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let line = Stroke::new(1.4, ui.visuals().text_color());
+    let b = r.shrink2(Vec2::new(6., 7.));
+    canvas.rect_stroke(b, 2., line, egui::StrokeKind::Inside);
+    if side == 1 {
+        canvas.hline(b.x_range(), b.bottom() - 5., line);
+    } else {
+        canvas.vline(
+            if side == 0 {
+                b.left() + 5.
+            } else {
+                b.right() - 5.
+            },
+            b.y_range(),
+            line,
+        );
+    }
+    response.on_hover_text(label).clicked()
+}
+fn row(ui: &mut Ui, label: &str, value: &mut i32) {
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 79.).max(48.);
+            let (r, response) =
+                ui.allocate_exact_size(Vec2::new(width, 29.), Sense::click_and_drag());
+            let y = r.bottom() - 6.;
+            let x = r.left() + 4.;
+            let w = width - 8.;
+            if let Some(pos) = response.interact_pointer_pos() {
+                *value = (((pos.x - x) / w * 200. - 100.).round() as i32).clamp(-100, 100);
+            }
+            if response.double_clicked() {
+                *value = 0;
+            }
+            let paint = ui.painter();
+            paint.text(
+                r.min,
+                Align2::LEFT_TOP,
+                label,
+                egui::FontId::proportional(12.),
+                ui.visuals().text_color(),
+            );
+            let (a, b) = match label {
+                "Temperature" => ([80, 142, 252], [244, 161, 49]),
+                "Tint" => ([91, 187, 115], [209, 81, 208]),
+                "Vibrance" | "Saturation" => ([68, 158, 181], [219, 123, 94]),
+                _ => ([105; 3], [130; 3]),
+            };
+            let mut track = egui::Mesh::default();
+            for (pos, rgb) in [(x, a), (x + w, b)] {
+                for dy in [-1.3, 1.3] {
+                    track.colored_vertex(
+                        Pos2::new(pos, y + dy),
+                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                    );
+                }
+            }
+            track.add_triangle(0, 1, 2);
+            track.add_triangle(1, 2, 3);
+            paint.add(egui::Shape::mesh(track));
+            paint.circle_filled(
+                Pos2::new(x + w * (*value + 100) as f32 / 200., y),
+                5.,
+                Color32::from_gray(184),
+            );
+            ui.add(egui::DragValue::new(value).range(-100..=100));
+            if ui
+                .add(egui::Button::new("↺").frame(false))
+                .on_hover_text("Reset")
+                .clicked()
+            {
+                *value = 0;
+            }
+        });
+    });
+}
+fn command(ui: &mut Ui, icon: usize, name: &str, boxed: bool) -> bool {
+    let button = egui::Button::new(format!("      {name}")).frame(boxed);
+    let response = ui.add(button);
+    let paint = ui.painter();
+    let c = Pos2::new(response.rect.left() + 14., response.rect.center().y);
+    let stroke = Stroke::new(1.25, ui.visuals().text_color());
+    let r = Rect::from_center_size(c, Vec2::new(14., 11.));
+    if icon == 1 {
+        paint.add(egui::Shape::line(
+            vec![
+                c + Vec2::new(-7., 5.),
+                c + Vec2::new(-7., -6.),
+                c + Vec2::new(-2., -6.),
+                c + Vec2::new(0., -4.),
+                c + Vec2::new(7., -4.),
+                c + Vec2::new(7., 5.),
+                c + Vec2::new(-7., 5.),
+            ],
+            stroke,
+        ));
+    } else {
+        paint.rect_stroke(r, 2., stroke, egui::StrokeKind::Inside);
+        if icon == 2 {
+            paint.vline(c.x, r.y_range(), stroke);
+        } else {
+            paint.circle_filled(c + Vec2::new(-3., -2.), 1., stroke.color);
+            paint.add(egui::Shape::line(
+                vec![r.left_bottom(), c + Vec2::new(2., -1.), r.right_bottom()],
+                stroke,
+            ));
+        }
+    }
+    response.clicked()
+}
+fn close(ui: &mut Ui) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::Button::new("×").frame(false)).clicked()
+    })
+    .inner
+}
 impl Lumo {
     pub(super) fn choose_folder(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+        self.browse_folder(rfd::FileDialog::new());
+    }
+    fn browse_folder(&mut self, dialog: rfd::FileDialog) {
+        if let Some(p) = dialog.pick_folder() {
             let mut paths: Vec<_> = std::fs::read_dir(p)
                 .into_iter()
                 .flatten()
@@ -97,49 +237,119 @@ impl Lumo {
                 .rect_filled(avail, 0., Color32::from_rgb(18, 19, 23));
         }
         let logo = self.logo_texture(ui.ctx());
+        let compact = avail.height() < 395. || avail.width() < 400.;
         ui.vertical_centered(|ui| {
             let h = avail.height();
-            ui.add_space(((h - 300.) / 2.).max(0.));
-            if h > 210. {
+            ui.add_space(((h - if compact { 230. } else { 405. }) / 2.).max(0.));
+            if h > 200. {
                 if let Some(id) = logo {
-                    ui.image((id, Vec2::splat(if h > 330. { 94. } else { 54. })));
+                    let size = if compact { 64. } else { 136. };
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+                    if !self.theme_light {
+                        for n in 1..=14 {
+                            for j in 0..8 {
+                                let d = Vec2::angled(j as f32 * 0.7853982 + n as f32 * 0.3);
+                                ui.painter().image(
+                                    id,
+                                    r.translate(d * n as f32),
+                                    uv(),
+                                    Color32::from_white_alpha((15 - n) / 3),
+                                );
+                            }
+                        }
+                    }
+                    ui.painter().image(
+                        id,
+                        r,
+                        uv(),
+                        if self.theme_light {
+                            Color32::BLACK
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
                 }
                 ui.label(
                     RichText::new("lumo")
-                        .size(if h > 330. { 52. } else { 32. })
-                        .strong(),
+                        .strong()
+                        .size(if compact { 34. } else { 56. }),
                 );
-                ui.add_space(15.);
+                if !compact {
+                    ui.label(RichText::new("Image Viewer & Adjustments").size(16.).weak());
+                }
+                ui.add_space(if compact { 5. } else { 22. });
             }
             Frame::group(ui.style())
                 .fill(ui.visuals().panel_fill)
-                .inner_margin(14.)
+                .inner_margin(16.)
                 .corner_radius(10.)
                 .show(ui, |ui| {
-                    ui.set_max_width((avail.width() - 36.).clamp(120., 410.));
-                    ui.label("Drop images or a comic here, or open a file");
-                    ui.add_space(10.);
+                    ui.set_max_width((avail.width() - 40.).clamp(110., 400.));
+                    ui.label("Drag and drop an image, or open a file  (Ctrl+O)");
+                    ui.add_space(9.);
                     ui.horizontal_wrapped(|ui| {
-                        ui.add_space(((ui.available_width() - 287.) / 2.).max(0.));
-                        if ui.button("Open image").clicked() {
+                        ui.add_space(((ui.available_width() - 392.) * 0.5).max(0.));
+                        if command(ui, 0, "Open image", true) {
                             self.open_dialog();
                         }
-                        if ui.button("Open folder").clicked() {
+                        if command(ui, 1, "Open folder", true) {
                             self.choose_folder();
                         }
-                        if ui.button("Read comic").clicked() {
+                        if command(ui, 2, "Read comic", true) {
                             self.toggle_reader();
                         }
                     });
-                    if h > 370. {
-                        ui.add_space(12.);
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 58.],
-                                egui::Button::new("Drop files here  ·  Ctrl+O"),
-                            )
-                            .clicked()
-                        {
+                    if !compact {
+                        ui.add_space(10.);
+                        let (r, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 96.),
+                            Sense::click(),
+                        );
+                        let p = ui.painter();
+                        p.rect_filled(
+                            r,
+                            6.,
+                            Color32::from_white_alpha(if response.hovered() { 18 } else { 6 }),
+                        );
+                        p.extend(egui::Shape::dashed_line(
+                            &[
+                                r.left_top(),
+                                r.right_top(),
+                                r.right_bottom(),
+                                r.left_bottom(),
+                                r.left_top(),
+                            ],
+                            Stroke::new(1., Color32::from_gray(94)),
+                            5.,
+                            4.,
+                        ));
+                        let c = r.center() - Vec2::new(0., 12.);
+                        let stroke = Stroke::new(1.6, Color32::GRAY);
+                        p.rect_stroke(
+                            Rect::from_center_size(c, Vec2::new(29., 25.)),
+                            4.,
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        p.circle_stroke(c + Vec2::new(-6., -5.), 2.4, stroke);
+                        p.add(egui::Shape::line(
+                            vec![
+                                c + Vec2::new(-13., 10.),
+                                c + Vec2::new(-4., 2.),
+                                c + Vec2::new(0., 6.),
+                                c + Vec2::new(7., -2.),
+                                c + Vec2::new(14., 5.),
+                            ],
+                            stroke,
+                        ));
+                        p.text(
+                            c + Vec2::new(0., 33.),
+                            Align2::CENTER_CENTER,
+                            "Drop Zone",
+                            egui::FontId::proportional(15.),
+                            Color32::from_gray(170),
+                        );
+                        if response.clicked() {
                             self.open_dialog();
                         }
                     }
@@ -164,10 +374,22 @@ impl Lumo {
                     if reading {
                         ui.heading("Pages");
                     } else {
-                        ui.selectable_value(&mut self.desktop.history, false, "Library");
-                        ui.selectable_value(&mut self.desktop.history, true, "History");
+                        for (history, name) in [(false, "Library"), (true, "History")] {
+                            let tab = ui
+                                .add(egui::Button::new(RichText::new(name).size(14.)).frame(false));
+                            if tab.clicked() {
+                                self.desktop.history = history;
+                            }
+                            if self.desktop.history == history {
+                                ui.painter().hline(
+                                    tab.rect.x_range(),
+                                    tab.rect.bottom() + 3.,
+                                    Stroke::new(1.5, ui.visuals().text_color()),
+                                );
+                            }
+                        }
                     }
-                    if ui.button("×").clicked() {
+                    if close(ui) {
                         if reading {
                             self.desktop.pages = false
                         } else {
@@ -194,49 +416,98 @@ impl Lumo {
                     return;
                 }
                 if !self.desktop.history {
-                    CollapsingHeader::new("Folders")
-                        .default_open(true)
+                    ScrollArea::vertical()
+                        .id_salt("places")
+                        .max_height(if self.docs.is_empty() {
+                            ui.available_height()
+                        } else {
+                            ui.available_height() * 0.65
+                        })
                         .show(ui, |ui| {
-                            if ui.button("Open folder…").clicked() {
-                                self.choose_folder();
-                            }
-                            if ui.button("Add files…").clicked() {
-                                self.open_dialog();
-                            }
-                            if let Some(p) = self.doc().and_then(|d| d.path.parent()) {
-                                ui.small(p.display().to_string());
-                            }
-                        });
-                    CollapsingHeader::new("Quick Access")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            if ui.button("Read comic…").clicked() {
-                                let before = self.docs.len();
-                                self.open_dialog();
-                                if self.docs.len() > before {
-                                    self.desktop.reader = true;
-                                }
-                            }
-                            let key = self.key();
-                            if self.doc().is_some() {
-                                if let Some(i) =
-                                    self.desktop.favorites.iter().position(|k| *k == key)
-                                {
-                                    if ui.button("Remove favorite").clicked() {
-                                        self.desktop.favorites.remove(i);
+                            CollapsingHeader::new("Folders")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    if command(ui, 1, "Open folder…", false) {
+                                        self.choose_folder();
                                     }
-                                } else if ui.button("Add to favorites").clicked() {
-                                    self.desktop.favorites.push(key);
+                                    if let Some(home) = std::env::var_os(if cfg!(windows) {
+                                        "USERPROFILE"
+                                    } else {
+                                        "HOME"
+                                    }) {
+                                        for folder in
+                                            ["Pictures", "Documents", "Desktop", "Downloads"]
+                                        {
+                                            if command(ui, 1, folder, false) {
+                                                self.browse_folder(
+                                                    rfd::FileDialog::new().set_directory(
+                                                        Path::new(&home).join(folder),
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            CollapsingHeader::new("Quick Access")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    if command(ui, 0, "Add files…", false) {
+                                        self.open_dialog();
+                                    }
+                                    if let Some(p) = self.doc().and_then(|d| d.path.parent()) {
+                                        ui.small(p.display().to_string());
+                                    }
+                                    if command(ui, 2, "Read comic…", false) {
+                                        let before = self.docs.len();
+                                        self.open_dialog();
+                                        if self.docs.len() > before {
+                                            self.desktop.reader = true;
+                                        }
+                                    }
+                                    let key = self.key();
+                                    if self.doc().is_some() {
+                                        if let Some(i) =
+                                            self.desktop.favorites.iter().position(|k| *k == key)
+                                        {
+                                            if ui.button("Remove favorite").clicked() {
+                                                self.desktop.favorites.remove(i);
+                                            }
+                                        } else if ui.button("Add to favorites").clicked() {
+                                            self.desktop.favorites.push(key);
+                                        }
+                                    }
+                                });
+                            ui.collapsing("Favorites", |ui| {
+                                for key in self.desktop.favorites.clone() {
+                                    self.doc_link(ui, key);
                                 }
-                            }
+                            });
+                            ui.separator();
+                            CollapsingHeader::new("Presets")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
+                                        for (label, temp, vibrance, sat) in [
+                                            ("Natural", 0, 0, 0),
+                                            ("Warm light", 25, 12, 0),
+                                            ("Cool tones", -25, 8, 0),
+                                            ("Monochrome", 0, 0, -100),
+                                        ] {
+                                            if command(ui, 0, label, false) {
+                                                self.adjust = Adjust {
+                                                    tone: [0, 0, temp, 0, vibrance],
+                                                    saturation: sat,
+                                                    ..Default::default()
+                                                };
+                                            }
+                                        }
+                                    });
+                                });
                         });
-                    ui.collapsing("Favorites", |ui| {
-                        for key in self.desktop.favorites.clone() {
-                            self.doc_link(ui, key);
-                        }
-                    });
-                    ui.separator();
-                    ui.strong("Images");
+                    if !self.docs.is_empty() {
+                        ui.separator();
+                        ui.strong("Images");
+                    }
                 }
                 let count = if self.desktop.history {
                     self.desktop.recent.len()
@@ -273,7 +544,25 @@ impl Lumo {
             .get(&key)
             .and_then(|e| e.edited.as_ref().map(|v| &v.1).or(e.original.as_ref()))
         else {
-            ui.weak("Open an image to see its histogram");
+            let (r, response) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 83.), Sense::hover());
+            ui.painter()
+                .rect_filled(r, 4., Color32::from_rgb(24, 26, 30));
+            for i in 1..8 {
+                ui.painter().vline(
+                    r.left() + r.width() * i as f32 / 8.,
+                    r.y_range(),
+                    Stroke::new(1., Color32::from_gray(45)),
+                );
+            }
+            for i in 1..4 {
+                ui.painter().hline(
+                    r.x_range(),
+                    r.top() + r.height() * i as f32 / 4.,
+                    Stroke::new(1., Color32::from_gray(45)),
+                );
+            }
+            response.on_hover_text("Open a photo to see the RGB histogram");
             return;
         };
         let id = Arc::as_ptr(img) as usize;
@@ -334,7 +623,7 @@ impl Lumo {
                             .size(16.)
                             .strong(),
                     );
-                    if ui.button("×").clicked() {
+                    if close(ui) {
                         if reading {
                             self.desktop.settings = false
                         } else {
@@ -344,6 +633,8 @@ impl Lumo {
                 });
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.visuals_mut().disabled_alpha = 0.78;
                     if reading {
                         ui.label("Continuous scroll");
                         ui.label("Page width");
@@ -359,17 +650,25 @@ impl Lumo {
                         .default_open(true)
                         .show(ui, |ui| self.histogram(ui));
                     ui.separator();
-                    ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
+                    ui.scope(|ui| {
+                        if self.docs.is_empty() {
+                            ui.disable();
+                        }
                         CollapsingHeader::new("Basic")
                             .default_open(true)
                             .show(ui, |ui| {
                                 row(ui, "Brightness", &mut self.adjust.brightness);
                                 row(ui, "Contrast", &mut self.adjust.contrast);
+                                row(ui, "Highlights", &mut self.adjust.tone[0]);
+                                row(ui, "Shadows", &mut self.adjust.tone[1]);
                             });
                         ui.separator();
                         CollapsingHeader::new("Color")
                             .default_open(true)
                             .show(ui, |ui| {
+                                row(ui, "Temperature", &mut self.adjust.tone[2]);
+                                row(ui, "Tint", &mut self.adjust.tone[3]);
+                                row(ui, "Vibrance", &mut self.adjust.tone[4]);
                                 row(ui, "Saturation", &mut self.adjust.saturation);
                                 ui.horizontal(|ui| {
                                     if ui.button("Apply").clicked() {
@@ -381,7 +680,7 @@ impl Lumo {
                                 });
                             });
                         ui.separator();
-                        CollapsingHeader::new("Quick crop & rotate")
+                        CollapsingHeader::new("Quick Crop & Rotate")
                             .default_open(true)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
