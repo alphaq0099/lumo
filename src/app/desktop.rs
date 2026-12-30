@@ -1,5 +1,6 @@
 use super::*;
-use egui::{CollapsingHeader, RichText, ScrollArea, Sense, Stroke, Ui};
+use egui::{RichText, ScrollArea, Sense, Stroke, Ui};
+use icons::Icon;
 use std::collections::VecDeque;
 
 type PreviewKey = (PageKey, bool);
@@ -47,8 +48,17 @@ pub(super) fn fonts(ctx: &egui::Context) {
     } else {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "lucide".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../assets/lucide.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .insert(icons::family(), vec!["lucide".into()]);
     if let Ok(data) = std::fs::read(path) {
-        let mut fonts = egui::FontDefinitions::default();
         fonts
             .font_data
             .insert("desktop".into(), Arc::new(egui::FontData::from_owned(data)));
@@ -57,9 +67,24 @@ pub(super) fn fonts(ctx: &egui::Context) {
             .get_mut(&egui::FontFamily::Proportional)
             .unwrap()
             .insert(0, "desktop".into());
-        ctx.set_fonts(fonts);
     }
+    ctx.set_fonts(fonts);
     ctx.global_style_mut(|style| {
+        style.visuals.weak_text_color = Some(if style.visuals.dark_mode {
+            Color32::from_rgb(163, 174, 188)
+        } else {
+            Color32::from_rgb(82, 90, 102)
+        });
+        if style.visuals.dark_mode {
+            style.visuals.window_fill = Color32::from_rgb(34, 37, 43);
+            style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 59, 68);
+        }
+        style.spacing.menu_margin = egui::Margin::same(6);
+        style.spacing.button_padding = Vec2::new(8., 5.);
+        style.spacing.scroll.bar_width = 5.;
+        style.spacing.scroll.floating = true;
+        style.spacing.scroll.floating_width = 2.;
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(8);
         for t in [egui::TextStyle::Button, egui::TextStyle::Body] {
             style
                 .text_styles
@@ -67,36 +92,134 @@ pub(super) fn fonts(ctx: &egui::Context) {
         }
     });
 }
-pub(super) fn panel_button(ui: &mut Ui, side: usize, label: &str, active: bool) -> bool {
-    let (r, response) = ui.allocate_exact_size(Vec2::splat(29.), Sense::click());
-    let canvas = ui.painter();
-    if active || response.hovered() {
-        canvas.rect_filled(r, 5., ui.visuals().widgets.hovered.weak_bg_fill);
-    }
-    let line = Stroke::new(1.4, ui.visuals().text_color());
-    let b = r.shrink2(Vec2::new(6., 7.));
-    canvas.rect_stroke(b, 2., line, egui::StrokeKind::Inside);
-    if side == 1 {
-        canvas.hline(b.x_range(), b.bottom() - 5., line);
+pub(super) fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(142, 201, 255)
     } else {
-        canvas.vline(
-            if side == 0 {
-                b.left() + 5.
-            } else {
-                b.right() - 5.
-            },
-            b.y_range(),
-            line,
-        );
+        Color32::from_rgb(25, 94, 156)
     }
+}
+fn glyph(ui: &Ui, center: Pos2, icon: Icon, size: f32, color: Color32) {
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(center, Vec2::splat(size)),
+        icon,
+        color,
+    );
+}
+pub(super) fn tool(ui: &mut Ui, icon: Icon, label: &str, active: bool, size: f32) -> bool {
+    let (r, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let style = ui.style().interact_selectable(&response, active);
+    if active || response.hovered() {
+        ui.painter().rect_filled(r, 6., style.weak_bg_fill);
+    }
+    glyph(
+        ui,
+        r.center(),
+        icon,
+        (size * 0.58).round(),
+        if active {
+            accent(ui)
+        } else {
+            style.fg_stroke.color
+        },
+    );
     response.on_hover_text(label).clicked()
+}
+pub(super) fn panel_button(ui: &mut Ui, side: usize, label: &str, active: bool) -> bool {
+    tool(
+        ui,
+        [Icon::Left, Icon::Bottom, Icon::Right][side],
+        label,
+        active,
+        30.,
+    )
+}
+pub(super) fn item(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    width: f32,
+    active: bool,
+    boxed: bool,
+) -> egui::Response {
+    let (r, response) = ui.allocate_exact_size(Vec2::new(width, 27.), Sense::click());
+    let v = ui.style().interact_selectable(&response, active);
+    if boxed || active || response.hovered() {
+        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
+        if boxed {
+            ui.painter()
+                .rect_stroke(r, 5., v.bg_stroke, egui::StrokeKind::Inside);
+        }
+    }
+    let color = if active {
+        accent(ui)
+    } else {
+        v.fg_stroke.color
+    };
+    let center = r.left_center();
+    glyph(
+        ui,
+        center + Vec2::new(16., 0.),
+        icon,
+        15.,
+        if !boxed && !active && !response.hovered() {
+            ui.visuals().weak_text_color()
+        } else {
+            color
+        },
+    );
+    ui.painter()
+        .with_clip_rect(r.intersect(ui.clip_rect()))
+        .text(
+            center + Vec2::new(32., 0.),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            color,
+        );
+    response
+}
+fn section(ui: &mut Ui, title: &str, default: bool, body: impl FnOnce(&mut Ui)) {
+    ui.push_id(title, |ui| {
+        let id = ui.scope_id();
+        let mut open = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(default));
+        let (r, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.), Sense::click());
+        if response.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(r, 4., ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        ui.painter().text(
+            r.left_center() + Vec2::new(7., 0.),
+            Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(13.5),
+            ui.visuals().strong_text_color(),
+        );
+        glyph(
+            ui,
+            r.right_center() - Vec2::new(12., 0.),
+            if open { Icon::Down } else { Icon::Next },
+            14.,
+            ui.visuals().weak_text_color(),
+        );
+        if open {
+            body(ui);
+            ui.add_space(3.);
+        }
+    });
 }
 fn row(ui: &mut Ui, label: &str, value: &mut i32) {
     ui.push_id(label, |ui| {
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 79.).max(48.);
+            let width = (ui.available_width() - 80.).max(48.);
             let (r, response) =
-                ui.allocate_exact_size(Vec2::new(width, 29.), Sense::click_and_drag());
+                ui.allocate_exact_size(Vec2::new(width, 34.), Sense::click_and_drag());
             let y = r.bottom() - 6.;
             let x = r.left() + 4.;
             let w = width - 8.;
@@ -111,14 +234,14 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
                 r.min,
                 Align2::LEFT_TOP,
                 label,
-                egui::FontId::proportional(12.),
+                egui::FontId::proportional(12.5),
                 ui.visuals().text_color(),
             );
             let (a, b) = match label {
                 "Temperature" => ([80, 142, 252], [244, 161, 49]),
                 "Tint" => ([91, 187, 115], [209, 81, 208]),
                 "Vibrance" | "Saturation" => ([68, 158, 181], [219, 123, 94]),
-                _ => ([105; 3], [130; 3]),
+                _ => ([92; 3], [111; 3]),
             };
             let mut track = egui::Mesh::default();
             for (pos, rgb) in [(x, a), (x + w, b)] {
@@ -132,59 +255,58 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
             track.add_triangle(0, 1, 2);
             track.add_triangle(1, 2, 3);
             paint.add(egui::Shape::mesh(track));
+            let knob = x + w * (*value + 100) as f32 / 200.;
+            if *value != 0 && matches!(label, "Brightness" | "Contrast" | "Highlights" | "Shadows")
+            {
+                paint.line_segment(
+                    [Pos2::new(x + w * 0.5, y), Pos2::new(knob, y)],
+                    Stroke::new(2.6, accent(ui)),
+                );
+            }
             paint.circle_filled(
                 Pos2::new(x + w * (*value + 100) as f32 / 200., y),
                 5.,
-                Color32::from_gray(184),
+                if response.hovered() || response.dragged() {
+                    accent(ui)
+                } else {
+                    Color32::from_gray(206)
+                },
             );
             ui.add(egui::DragValue::new(value).range(-100..=100));
-            if ui
-                .add(egui::Button::new("↺").frame(false))
-                .on_hover_text("Reset")
-                .clicked()
-            {
+            if tool(ui, Icon::RotateL, "Reset value", false, 22.) {
                 *value = 0;
             }
         });
     });
 }
-fn command(ui: &mut Ui, icon: usize, name: &str, boxed: bool) -> bool {
-    let button = egui::Button::new(format!("      {name}")).frame(boxed);
-    let response = ui.add(button);
-    let paint = ui.painter();
-    let c = Pos2::new(response.rect.left() + 14., response.rect.center().y);
-    let stroke = Stroke::new(1.25, ui.visuals().text_color());
-    let r = Rect::from_center_size(c, Vec2::new(14., 11.));
-    if icon == 1 {
-        paint.add(egui::Shape::line(
-            vec![
-                c + Vec2::new(-7., 5.),
-                c + Vec2::new(-7., -6.),
-                c + Vec2::new(-2., -6.),
-                c + Vec2::new(0., -4.),
-                c + Vec2::new(7., -4.),
-                c + Vec2::new(7., 5.),
-                c + Vec2::new(-7., 5.),
-            ],
-            stroke,
-        ));
-    } else {
-        paint.rect_stroke(r, 2., stroke, egui::StrokeKind::Inside);
-        if icon == 2 {
-            paint.vline(c.x, r.y_range(), stroke);
-        } else {
-            paint.circle_filled(c + Vec2::new(-3., -2.), 1., stroke.color);
-            paint.add(egui::Shape::line(
-                vec![r.left_bottom(), c + Vec2::new(2., -1.), r.right_bottom()],
-                stroke,
-            ));
+fn command(ui: &mut Ui, kind: usize, name: &str, boxed: bool) -> bool {
+    let icon = match name {
+        "Pictures" => Icon::Images,
+        "Documents" => Icon::File,
+        "Desktop" => Icon::Monitor,
+        "Downloads" => Icon::Save,
+        "Open folder…" => Icon::AddFolder,
+        "Natural" => Icon::Leaf,
+        "Warm light" => Icon::Sun,
+        "Cool tones" => Icon::Snow,
+        "Monochrome" => Icon::Mono,
+        "Add to favorites" | "Remove favorite" => Icon::Star,
+        _ => [Icon::Image, Icon::Open, Icon::Book][kind],
+    };
+    let w = if boxed {
+        match kind {
+            0 => 121.,
+            1 => 121.,
+            _ => 120.,
         }
-    }
-    response.clicked()
+    } else {
+        ui.available_width()
+    };
+    item(ui, icon, name, w, false, boxed).clicked()
 }
 fn close(ui: &mut Ui) -> bool {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add(egui::Button::new("×").frame(false)).clicked()
+        tool(ui, Icon::Close, "Close panel", false, 24.)
     })
     .inner
 }
@@ -288,7 +410,7 @@ impl Lumo {
                     ui.label("Drag and drop an image, or open a file  (Ctrl+O)");
                     ui.add_space(9.);
                     ui.horizontal_wrapped(|ui| {
-                        ui.add_space(((ui.available_width() - 392.) * 0.5).max(0.));
+                        ui.add_space(((ui.available_width() - 380.) * 0.5).max(0.));
                         if command(ui, 0, "Open image", true) {
                             self.open_dialog();
                         }
@@ -366,17 +488,27 @@ impl Lumo {
             return;
         }
         Panel::left("library")
-            .default_size(212.)
+            .default_size(210.)
             .min_size(150.)
             .max_size(320.)
             .show(root, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6., 3.);
                 ui.horizontal(|ui| {
+                    ui.set_min_height(32.);
                     if reading {
-                        ui.heading("Pages");
+                        ui.label(RichText::new("Pages").size(16.).strong());
                     } else {
                         for (history, name) in [(false, "Library"), (true, "History")] {
-                            let tab = ui
-                                .add(egui::Button::new(RichText::new(name).size(14.)).frame(false));
+                            let tab = ui.add(
+                                egui::Button::new(RichText::new(name).size(14.).color(
+                                    if self.desktop.history == history {
+                                        ui.visuals().strong_text_color()
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    },
+                                ))
+                                .frame(false),
+                            );
                             if tab.clicked() {
                                 self.desktop.history = history;
                             }
@@ -384,7 +516,7 @@ impl Lumo {
                                 ui.painter().hline(
                                     tab.rect.x_range(),
                                     tab.rect.bottom() + 3.,
-                                    Stroke::new(1.5, ui.visuals().text_color()),
+                                    Stroke::new(2., accent(ui)),
                                 );
                             }
                         }
@@ -421,100 +553,100 @@ impl Lumo {
                         .max_height(if self.docs.is_empty() {
                             ui.available_height()
                         } else {
-                            ui.available_height() * 0.65
+                            (ui.available_height() - (self.docs.len().min(4) as f32 * 30. + 45.))
+                                .max(96.)
                         })
                         .show(ui, |ui| {
-                            CollapsingHeader::new("Folders")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    if command(ui, 1, "Open folder…", false) {
-                                        self.choose_folder();
-                                    }
-                                    if let Some(home) = std::env::var_os(if cfg!(windows) {
-                                        "USERPROFILE"
-                                    } else {
-                                        "HOME"
-                                    }) {
-                                        for folder in
-                                            ["Pictures", "Documents", "Desktop", "Downloads"]
-                                        {
-                                            if command(ui, 1, folder, false) {
-                                                self.browse_folder(
-                                                    rfd::FileDialog::new().set_directory(
-                                                        Path::new(&home).join(folder),
-                                                    ),
-                                                );
-                                            }
+                            section(ui, "Folders", true, |ui| {
+                                if command(ui, 1, "Open folder…", false) {
+                                    self.choose_folder();
+                                }
+                                if let Some(home) = std::env::var_os(if cfg!(windows) {
+                                    "USERPROFILE"
+                                } else {
+                                    "HOME"
+                                }) {
+                                    for folder in ["Pictures", "Documents", "Desktop", "Downloads"]
+                                    {
+                                        if command(ui, 1, folder, false) {
+                                            self.browse_folder(
+                                                rfd::FileDialog::new()
+                                                    .set_directory(Path::new(&home).join(folder)),
+                                            );
                                         }
                                     }
-                                });
-                            CollapsingHeader::new("Quick Access")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    if command(ui, 0, "Add files…", false) {
-                                        self.open_dialog();
+                                }
+                            });
+                            section(ui, "Quick Access", true, |ui| {
+                                if command(ui, 0, "Add files…", false) {
+                                    self.open_dialog();
+                                }
+
+                                if command(ui, 2, "Read comic…", false) {
+                                    let before = self.docs.len();
+                                    self.open_dialog();
+                                    if self.docs.len() > before {
+                                        self.desktop.reader = true;
                                     }
-                                    if let Some(p) = self.doc().and_then(|d| d.path.parent()) {
-                                        ui.small(p.display().to_string());
-                                    }
-                                    if command(ui, 2, "Read comic…", false) {
-                                        let before = self.docs.len();
-                                        self.open_dialog();
-                                        if self.docs.len() > before {
-                                            self.desktop.reader = true;
+                                }
+                                let key = self.key();
+                                if self.doc().is_some() {
+                                    if let Some(i) =
+                                        self.desktop.favorites.iter().position(|k| *k == key)
+                                    {
+                                        if command(ui, 0, "Remove favorite", false) {
+                                            self.desktop.favorites.remove(i);
                                         }
+                                    } else if command(ui, 0, "Add to favorites", false) {
+                                        self.desktop.favorites.push(key);
                                     }
-                                    let key = self.key();
-                                    if self.doc().is_some() {
-                                        if let Some(i) =
-                                            self.desktop.favorites.iter().position(|k| *k == key)
-                                        {
-                                            if ui.button("Remove favorite").clicked() {
-                                                self.desktop.favorites.remove(i);
-                                            }
-                                        } else if ui.button("Add to favorites").clicked() {
-                                            self.desktop.favorites.push(key);
-                                        }
-                                    }
-                                });
-                            ui.collapsing("Favorites", |ui| {
+                                }
+                            });
+                            section(ui, "Favorites", false, |ui| {
+                                if self.desktop.favorites.is_empty() {
+                                    ui.weak("No favorites yet");
+                                }
                                 for key in self.desktop.favorites.clone() {
                                     self.doc_link(ui, key);
                                 }
                             });
                             ui.separator();
-                            CollapsingHeader::new("Presets")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
-                                        for (label, temp, vibrance, sat) in [
-                                            ("Natural", 0, 0, 0),
-                                            ("Warm light", 25, 12, 0),
-                                            ("Cool tones", -25, 8, 0),
-                                            ("Monochrome", 0, 0, -100),
-                                        ] {
-                                            if command(ui, 0, label, false) {
-                                                self.adjust = Adjust {
-                                                    tone: [0, 0, temp, 0, vibrance],
-                                                    saturation: sat,
-                                                    ..Default::default()
-                                                };
-                                            }
+                            section(ui, "Presets", false, |ui| {
+                                ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
+                                    for (label, temp, vibrance, sat) in [
+                                        ("Natural", 0, 0, 0),
+                                        ("Warm light", 25, 12, 0),
+                                        ("Cool tones", -25, 8, 0),
+                                        ("Monochrome", 0, 0, -100),
+                                    ] {
+                                        if command(ui, 0, label, false) {
+                                            self.adjust = Adjust {
+                                                tone: [0, 0, temp, 0, vibrance],
+                                                saturation: sat,
+                                                ..Default::default()
+                                            };
                                         }
-                                    });
+                                    }
                                 });
+                            });
                         });
                     if !self.docs.is_empty() {
                         ui.separator();
-                        ui.strong("Images");
+                        ui.horizontal(|ui| {
+                            ui.strong("Images");
+                            ui.weak(format!("({})", self.docs.len()));
+                        });
                     }
                 }
                 let count = if self.desktop.history {
+                    if self.desktop.recent.is_empty() {
+                        ui.weak("No recently viewed images");
+                    }
                     self.desktop.recent.len()
                 } else {
                     self.docs.len()
                 };
-                ScrollArea::vertical().show_rows(ui, 23., count, |ui, range| {
+                ScrollArea::vertical().show_rows(ui, 27., count, |ui, range| {
                     for j in range {
                         let key = if self.desktop.history {
                             self.desktop.recent[j]
@@ -528,10 +660,17 @@ impl Lumo {
     }
     fn doc_link(&mut self, ui: &mut Ui, key: PageKey) {
         let label = &self.docs[key.0].label;
-        if ui
-            .selectable_label(self.cur_doc == key.0, truncate_file_name(label, 22))
-            .on_hover_text(label)
-            .clicked()
+        let name = truncate_file_name(label, ((ui.available_width() - 46.) / 7.5).max(5.) as usize);
+        if item(
+            ui,
+            Icon::Image,
+            &name,
+            ui.available_width(),
+            self.cur_doc == key.0,
+            false,
+        )
+        .on_hover_text(self.docs[key.0].path.display().to_string())
+        .clicked()
         {
             self.goto(key.0, key.1);
         }
@@ -613,11 +752,13 @@ impl Lumo {
             return;
         }
         Panel::right("studio")
-            .default_size(230.)
-            .min_size(195.)
+            .default_size(238.)
+            .min_size(208.)
             .max_size(340.)
             .show(root, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6., 3.);
                 ui.horizontal(|ui| {
+                    ui.set_min_height(32.);
                     ui.label(
                         RichText::new(if reading { "Reading" } else { "Adjustments" })
                             .size(16.)
@@ -633,71 +774,89 @@ impl Lumo {
                 });
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.spacing_mut().item_spacing.y = 3.;
                     ui.visuals_mut().disabled_alpha = 0.78;
                     if reading {
-                        ui.label("Continuous scroll");
+                        ui.strong("Continuous scroll");
                         ui.label("Page width");
                         ui.add(egui::Slider::new(&mut self.desktop.width, 0.3..=1.));
-                        if ui.button("Fit width").clicked() {
+                        if item(ui, Icon::Width, "Fit width", 104., false, true).clicked() {
                             self.desktop.width = 1.;
                         }
                         ui.label("Page spacing");
                         ui.add(egui::Slider::new(&mut self.desktop.gap, 0.0..=48.));
                         return;
                     }
-                    CollapsingHeader::new("Histogram")
-                        .default_open(true)
-                        .show(ui, |ui| self.histogram(ui));
+                    section(ui, "Histogram", true, |ui| self.histogram(ui));
                     ui.separator();
                     ui.scope(|ui| {
                         if self.docs.is_empty() {
                             ui.disable();
                         }
-                        CollapsingHeader::new("Basic")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                row(ui, "Brightness", &mut self.adjust.brightness);
-                                row(ui, "Contrast", &mut self.adjust.contrast);
-                                row(ui, "Highlights", &mut self.adjust.tone[0]);
-                                row(ui, "Shadows", &mut self.adjust.tone[1]);
-                            });
+                        section(ui, "Light", true, |ui| {
+                            row(ui, "Brightness", &mut self.adjust.brightness);
+                            row(ui, "Contrast", &mut self.adjust.contrast);
+                            row(ui, "Highlights", &mut self.adjust.tone[0]);
+                            row(ui, "Shadows", &mut self.adjust.tone[1]);
+                        });
                         ui.separator();
-                        CollapsingHeader::new("Color")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                row(ui, "Temperature", &mut self.adjust.tone[2]);
-                                row(ui, "Tint", &mut self.adjust.tone[3]);
-                                row(ui, "Vibrance", &mut self.adjust.tone[4]);
-                                row(ui, "Saturation", &mut self.adjust.saturation);
+                        section(ui, "Color", true, |ui| {
+                            row(ui, "Temperature", &mut self.adjust.tone[2]);
+                            row(ui, "Tint", &mut self.adjust.tone[3]);
+                            row(ui, "Vibrance", &mut self.adjust.tone[4]);
+                            row(ui, "Saturation", &mut self.adjust.saturation);
+                            ui.horizontal(|ui| {
+                                if item(
+                                    ui,
+                                    Icon::Check,
+                                    "Apply",
+                                    ui.available_width() * 0.48,
+                                    true,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.commit_adjust();
+                                }
+                                if item(
+                                    ui,
+                                    Icon::RotateL,
+                                    "Reset",
+                                    ui.available_width(),
+                                    false,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.adjust = Adjust::default();
+                                }
+                            });
+                        });
+                        ui.separator();
+                        section(ui, "Tools", true, |ui| {
+                            for pair in [
+                                [
+                                    (Icon::Crop, "Crop", Action::Crop),
+                                    (Icon::RotateR, "Rotate", Action::RotateR),
+                                ],
+                                [
+                                    (Icon::Detail, "Sharpen", Action::Sharpen),
+                                    (Icon::Mono, "B&W", Action::Grayscale),
+                                ],
+                            ] {
                                 ui.horizontal(|ui| {
-                                    if ui.button("Apply").clicked() {
-                                        self.commit_adjust();
-                                    }
-                                    if ui.button("Reset").clicked() {
-                                        self.adjust = Adjust::default();
-                                    }
-                                });
-                            });
-                        ui.separator();
-                        CollapsingHeader::new("Quick Crop & Rotate")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for (label, a) in [
-                                        ("Crop", Action::Crop),
-                                        ("Rotate", Action::RotateR),
-                                        ("Sharpen", Action::Sharpen),
-                                        ("Grayscale", Action::Grayscale),
-                                    ] {
-                                        if ui.button(label).clicked() {
+                                    let w =
+                                        (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+                                    for (icon, label, a) in pair {
+                                        if item(ui, icon, label, w, false, true).clicked() {
                                             self.do_action(ui.ctx(), a);
                                         }
                                     }
                                 });
-                            });
+                            }
+                        });
                         ui.separator();
-                        ui.collapsing("Resize", |ui| {
+                        section(ui, "Resize", false, |ui| {
                             let key = self.key();
                             if let Some((w, h)) = self.cache.get(&key).and_then(|e| e.dims) {
                                 let v = self.desktop.resize.get_or_insert((key, w, h));
@@ -721,7 +880,16 @@ impl Lumo {
                             }
                         });
                         ui.separator();
-                        if ui.button("Save a copy…").clicked() {
+                        if item(
+                            ui,
+                            Icon::Save,
+                            "Save a copy…",
+                            ui.available_width(),
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.save_dialog();
                         }
                     });
@@ -872,7 +1040,23 @@ impl Lumo {
                         } else {
                             ui.visuals().widgets.inactive.bg_fill
                         };
-                        ui.painter().rect_filled(rect, 6., fill);
+                        ui.painter().rect_filled(
+                            rect,
+                            6.,
+                            if j != current && !resp.hovered() {
+                                ui.visuals().widgets.inactive.weak_bg_fill
+                            } else {
+                                fill
+                            },
+                        );
+                        if j == current {
+                            ui.painter().rect_stroke(
+                                rect,
+                                6.,
+                                Stroke::new(1.5, accent(ui)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         if let Some(Ok(t)) = self.preview(ui.ctx(), key, false) {
                             let size = t.size_vec2();
                             let size = size * (91. / size.x).min(54. / size.y);
@@ -905,28 +1089,37 @@ impl Lumo {
     }
     pub(super) fn reading_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.toggle_value(&mut self.desktop.pages, "Pages").clicked()
-                && ui.max_rect().width() < 710.
-            {
-                self.desktop.settings = false;
+            let narrow = ui.max_rect().width() < 710.;
+            if item(ui, Icon::Left, "Pages", 84., self.desktop.pages, true).clicked() {
+                self.desktop.pages = !self.desktop.pages;
+                if narrow && self.desktop.pages {
+                    self.desktop.settings = false;
+                }
             }
-            if ui.button("Previous").clicked() {
+            if tool(ui, Icon::Prev, "Previous page", false, 30.) {
                 self.prev_page();
             }
-            if ui.button("Next").clicked() {
+            if tool(ui, Icon::Next, "Next page", false, 30.) {
                 self.next_page();
             }
             ui.separator();
-            ui.label("Continuous");
-            if ui.button("Fit width").clicked() {
+            if item(ui, Icon::Width, "Fit width", 98., false, false).clicked() {
                 self.desktop.width = 1.;
             }
-            if ui
-                .toggle_value(&mut self.desktop.settings, "Reading settings")
-                .clicked()
-                && ui.max_rect().width() < 710.
+            if item(
+                ui,
+                Icon::Settings,
+                "Reading settings",
+                150.,
+                self.desktop.settings,
+                true,
+            )
+            .clicked()
             {
-                self.desktop.pages = false;
+                self.desktop.settings = !self.desktop.settings;
+                if narrow && self.desktop.settings {
+                    self.desktop.pages = false;
+                }
             }
         });
     }

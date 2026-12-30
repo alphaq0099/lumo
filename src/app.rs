@@ -1794,8 +1794,8 @@ impl Lumo {
 
             if self.desktop.reader {
                 ui.horizontal(|ui|{
-                    if ui.button("Exit reader").clicked(){self.toggle_reader();}
-                    ui.label("Continuous reading");
+                    if desktop::item(ui,icons::Icon::Back,"Exit reader",110.,false,true).clicked(){self.toggle_reader();}
+                    if let Some(d)=self.doc(){ui.strong(truncate_file_name(&d.label,25));}ui.weak("Continuous");
                 });
                 self.reading_bar(ui);
                 return;
@@ -1814,9 +1814,12 @@ impl Lumo {
                     self.menu_tools(ui);
                     self.menu_about(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if ui.button("Reader").clicked(){self.toggle_reader();}
+                        if desktop::item(ui,icons::Icon::Book,"Reader",86.,false,true).clicked(){self.toggle_reader();}
                         if let Some(d)=self.doc(){
-                            ui.weak(truncate_file_name(&d.label,TITLE_FILE_NAME_LIMIT.min((ui.available_width()/10.) as usize)));
+                            if ui.available_width()>60.{
+                            ui.add_space(6.);
+                            ui.weak(truncate_file_name(&d.label,TITLE_FILE_NAME_LIMIT.min((ui.available_width()/10.) as usize))).on_hover_text(d.path.display().to_string());
+                            }
                         }
                     });
 
@@ -1824,7 +1827,7 @@ impl Lumo {
 
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(2.0);
                 // (icon buttons are a method on Self below — borrowing self
                 // only per call, so plain button actions can interleave)
@@ -1836,7 +1839,7 @@ impl Lumo {
                 self.icon_btn(ui, icons::Icon::Next, "Next (→ / Space; PgDn = next file)", Action::Next);
                 ui.separator();
 
-                let padding = ((ui.max_rect().width() - 655.) * 0.5).max(0.);
+                let padding = ((ui.max_rect().width() - 694.) * 0.5).max(0.);
                 ui.add_space(padding);
                 // View mode: shows the current mode, click to switch.
                 let mode_label: String = match self.zoom {
@@ -1861,8 +1864,8 @@ impl Lumo {
                     }
                 }
                 ui.separator();
-                if ui.button("+").clicked(){self.do_action(ui.ctx(),Action::ZoomIn);}
-                if ui.button("−").clicked(){self.do_action(ui.ctx(),Action::ZoomOut);}
+                self.icon_btn(ui,icons::Icon::Plus,"Zoom in (+)",Action::ZoomIn);
+                self.icon_btn(ui,icons::Icon::Minus,"Zoom out (−)",Action::ZoomOut);ui.separator();
                 self.icon_btn(ui, icons::Icon::RotateL, "Rotate left (Ctrl+L)", Action::RotateL);
                 self.icon_btn(ui, icons::Icon::RotateR, "Rotate right (Ctrl+R)", Action::RotateR);
                 self.icon_btn(ui, icons::Icon::FlipH, "Flip horizontal (Ctrl+H)", Action::FlipH);
@@ -1910,11 +1913,29 @@ impl Lumo {
     ) {
         let _ = egui::containers::menu::MenuButton::new(label)
             .config(Self::menu_config())
-            .ui(ui, add);
+            .ui(ui, |ui|{
+                ui.set_min_width(222.);
+                ui.spacing_mut().item_spacing.y=2.;
+                add(ui);
+            });
     }
 
     fn menu_action(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: Action) {
-        if ui.button(Self::menu_label(action)).clicked() {
+        use icons::Icon;
+        let icon=match action{
+            Action::Open=>Icon::Open,Action::Save=>Icon::Disk,Action::SaveAs=>Icon::Save,Action::Copy=>Icon::Copy,
+            Action::Exit=>Icon::Exit,Action::Fit=>Icon::Fit,Action::ZoomIn=>Icon::Plus,Action::ZoomOut=>Icon::Minus,
+            Action::Zoom100=>Icon::Focus,Action::Panel=>Icon::Sliders,Action::Fullscreen=>Icon::Max,
+            Action::Slideshow=>Icon::Play,Action::CheckUpdates=>Icon::Refresh,Action::RotateL=>Icon::RotateL,
+            Action::RotateR=>Icon::RotateR,Action::FlipH=>Icon::FlipH,Action::FlipV=>Icon::FlipV,
+            Action::Crop=>Icon::Crop,Action::Grayscale=>Icon::Mono,Action::Sharpen=>Icon::Detail,
+            Action::Undo=>Icon::Undo,_=>Icon::Settings,
+        };
+        let text=Self::menu_label(action);
+        let (label,key)=text.split_once("  (").unwrap_or((text,""));
+        let response=desktop::item(ui,icon,label,222.,false,false);
+        ui.painter().text(response.rect.right_center()-Vec2::new(9.,0.),Align2::RIGHT_CENTER,key.trim_end_matches(')'),egui::FontId::proportional(12.),ui.visuals().weak_text_color());
+        if response.clicked() {
             self.do_action(ctx, action);
             ui.close();
         }
@@ -1924,6 +1945,7 @@ impl Lumo {
         let ctx = ui.ctx().clone();
         Self::menu_button(ui, "File", |ui| {
             self.menu_action(ui, &ctx, Action::Open);
+            if desktop::item(ui,icons::Icon::AddFolder,"Open folder…",222.,false,false).clicked(){ui.close();self.choose_folder();}
             self.menu_action(ui, &ctx, Action::Save);
             self.menu_action(ui, &ctx, Action::SaveAs);
             ui.separator();
@@ -2436,24 +2458,7 @@ impl Lumo {
         action: Action,
         selected: bool,
     ) {
-        let size = egui::Vec2::splat(28.0);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-        let hot = resp.hovered() || resp.is_pointer_button_down_on();
-        if selected || hot {
-            ui.painter().rect_filled(
-                rect.expand2(egui::vec2(2.0, 1.0)),
-                4.0,
-                ui.visuals().widgets.hovered.bg_fill,
-            );
-        }
-        let fg = if selected || hot {
-            ui.visuals().widgets.hovered.fg_stroke.color
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        };
-        icons::paint(ui.painter(), rect.shrink2(egui::Vec2::splat(3.5)), icon, fg);
-        let resp = resp.on_hover_text(tip);
-        if resp.clicked() {
+        if desktop::tool(ui,icon,tip,selected,30.){
             self.do_action(ui.ctx(), action);
         }
     }
@@ -2470,7 +2475,7 @@ impl Lumo {
             Action::ZoomIn => "Zoom in  (+)",
             Action::ZoomOut => "Zoom out  (-)",
             Action::Zoom100 => "100%  (1)",
-            Action::Panel => "Adjust panel  (P)",
+            Action::Panel => "Adjustments  (P)",
             Action::Fullscreen => "Fullscreen  (F11)",
             Action::Slideshow => "Slideshow  (S)",
             Action::CheckUpdates => "Check for updates…",
@@ -2516,31 +2521,18 @@ impl Lumo {
         if self.desktop.reader {self.progress(ui);return;}
         {
             ui.horizontal(|ui| {
-                // Left side: file & page identity
-                let location = match self.doc() {
-                    Some(d) => {
-                        let pos = format!(
-                            "file {}/{} · page {}/{}",
-                            self.cur_doc + 1,
-                            self.docs.len(),
-                            self.cur_page + 1,
-                            self.pages().max(1),
-                        );
-                        match d.error {
-                            Some(ref e) => format!("{} — {e}", d.label),
-                            None if self.pages() == 0 => format!("{} — (empty)", d.label),
-                            None => {
-                                let src = d.pages.get(self.cur_page);
-                                format!(
-                                    "{pos} — {}",
-                                    src.map(|s| s.describe()).unwrap_or_default()
-                                )
-                            }
-                        }
+                let mut detail=String::from("Ready");
+                if let Some(d)=self.doc(){
+                    let pos=if self.pages()>1 {format!("Page {} of {}",self.cur_page+1,self.pages())}
+                        else{format!("Image {} of {}",self.cur_doc+1,self.docs.len())};
+                    let dims=self.cache.get(&self.key()).and_then(|e|e.dims).map(|(w,h)|format!("    ·    {w} × {h} px")).unwrap_or_default();
+                    detail=format!("{pos}{dims}");
+                    if ui.available_width()>660. {
+                        if let Some(ext)=d.path.extension().and_then(|x|x.to_str()) {detail.push_str(&format!("    ·    {}",truncate_file_name(ext,8).to_uppercase()));}
                     }
-                    None => "Ready   ·   0 files selected   ·   sRGB".to_string(),
-                };
-                ui.label(egui::RichText::new(truncate_file_name(&location, (ui.available_width()/16.) as usize)).size(12.).weak());
+                }
+                let status=ui.label(egui::RichText::new(detail).size(12.).weak());
+                if let Some(d)=self.doc(){status.on_hover_text(d.path.display().to_string());}
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Updater chip: the whole update flow is one click away,
                     // no need to open the gear menu.
@@ -2594,7 +2586,8 @@ impl Lumo {
                     // Lazy mutable state cleanup
                     if let Some((m, t)) = self.flash.clone() {
                         if t.elapsed().as_secs_f32() < 3.0 {
-                            ui.label(m);
+                            ui.label(egui::RichText::new(m).size(12.).weak());
+                            ui.separator();
                         }
                     }
                     if let Some((m, t)) = self.toast.clone() {
@@ -2608,7 +2601,7 @@ impl Lumo {
                         }
                     }
                     let zoom_label = match self.zoom {
-                        Zoom::Fit => "fit".to_string(),
+                        Zoom::Fit => "Fit to screen".to_string(),
                         Zoom::Scale(s) => format!("{}%", (s * 100.0).round() as i32),
                     };
                     let edits_suffix = if self.edits.contains_key(&self.key()) {
@@ -2620,9 +2613,7 @@ impl Lumo {
                         String::new()
                     };
                     ui.label(
-                        egui::RichText::new(format!("{zoom_label}{edits_suffix}"))
-                            .weak()
-                            .monospace(),
+                        egui::RichText::new(format!("{zoom_label}{edits_suffix}")).weak().size(12.),
                     )
                     .on_hover_text(format!(
                         "current zoom · each wheel notch steps {:.0}%",
@@ -3361,7 +3352,7 @@ impl Lumo {
                     done = true;
                     self.update_state = UpdateState::Latest;
                     self.flash = Some((
-                        format!("You're up to date (v{})", env!("CARGO_PKG_VERSION")),
+                        format!("Up to date  ·  v{}", env!("CARGO_PKG_VERSION")),
                         Instant::now(),
                     ));
                 }
@@ -3593,9 +3584,12 @@ impl eframe::App for Lumo {
 
         if !self.theme_light {
             let v = ui.visuals_mut();
-            v.panel_fill = Color32::from_rgb(32,34,39);
+            v.panel_fill = Color32::from_rgb(30,33,38);
+            v.widgets.hovered.weak_bg_fill=Color32::from_rgb(49,56,65);
+            v.widgets.active.weak_bg_fill=Color32::from_rgb(54,70,88);
+            v.weak_text_color=Some(Color32::from_rgb(164,174,188));
             v.widgets.inactive.weak_bg_fill = Color32::from_rgb(46,49,55);
-            v.selection.bg_fill = Color32::from_rgb(64,77,92);
+            v.selection.bg_fill = Color32::from_rgb(39,61,81);
         }
         ui.spacing_mut().button_padding = Vec2::new(7.,4.);
         ui.spacing_mut().item_spacing.y = 5.;
@@ -3603,8 +3597,8 @@ impl eframe::App for Lumo {
             let v=ui.visuals_mut();
             v.widgets.inactive.fg_stroke.color=Color32::from_rgb(213,216,221);
             v.widgets.noninteractive.fg_stroke.color=Color32::from_rgb(217,220,225);
-            v.widgets.inactive.bg_stroke=egui::Stroke::new(1.,Color32::from_gray(62));
-            v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(54,56,62));
+            v.widgets.inactive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(60,65,73));
+            v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(52,57,65));
         }
         self.topbar(ui);
         self.status(ui);
