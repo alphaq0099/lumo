@@ -11,10 +11,11 @@ pub(super) struct Desktop {
     pub(super) library: bool,
     pub(super) strip: bool,
     history: bool,
+    linked: bool,
     recent: Vec<PageKey>,
     favorites: Vec<PageKey>,
     pub(super) resize: Option<(PageKey, u32, u32)>,
-    pub(super) histogram: Option<(PageKey, usize, [[u32; 64]; 3])>,
+    pub(super) histogram: Option<(PageKey, usize, [[u32; 128]; 3])>,
     pub(super) reader: bool,
     pages: bool,
     pub(super) settings: bool,
@@ -33,11 +34,23 @@ impl Desktop {
             library: docs.is_empty(),
             strip: docs.len() != 1,
             reader,
+            linked: true,
             width: 0.85,
             gap: 4.,
             ..Self::default()
         }
     }
+}
+fn scaled(n: u32, to: u32, from: u32) -> u32 {
+    (n as f64 * to as f64 / from.max(1) as f64)
+        .round()
+        .clamp(1., 65535.) as u32
+}
+#[test]
+fn resize_keeps_ratio() {
+    assert_eq!(scaled(480, 640, 960), 320);
+    assert_eq!(scaled(320, 960, 640), 480);
+    assert_eq!(scaled(1, 1, 500), 1);
 }
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))
@@ -498,6 +511,9 @@ impl Lumo {
                     if reading {
                         ui.label(RichText::new("Pages").size(16.).strong());
                     } else {
+                        ui.spacing_mut().item_spacing.x =
+                            if ui.available_width() > 165. { 17. } else { 9. };
+                        ui.add_space(2.);
                         for (history, name) in [(false, "Library"), (true, "History")] {
                             let tab = ui.add(
                                 egui::Button::new(RichText::new(name).size(14.).color(
@@ -515,7 +531,7 @@ impl Lumo {
                             if self.desktop.history == history {
                                 ui.painter().hline(
                                     tab.rect.x_range(),
-                                    tab.rect.bottom() + 3.,
+                                    tab.rect.bottom() + 4.,
                                     Stroke::new(2., accent(ui)),
                                 );
                             }
@@ -610,25 +626,6 @@ impl Lumo {
                                     self.doc_link(ui, key);
                                 }
                             });
-                            ui.separator();
-                            section(ui, "Presets", false, |ui| {
-                                ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
-                                    for (label, temp, vibrance, sat) in [
-                                        ("Natural", 0, 0, 0),
-                                        ("Warm light", 25, 12, 0),
-                                        ("Cool tones", -25, 8, 0),
-                                        ("Monochrome", 0, 0, -100),
-                                    ] {
-                                        if command(ui, 0, label, false) {
-                                            self.adjust = Adjust {
-                                                tone: [0, 0, temp, 0, vibrance],
-                                                saturation: sat,
-                                                ..Default::default()
-                                            };
-                                        }
-                                    }
-                                });
-                            });
                         });
                     if !self.docs.is_empty() {
                         ui.separator();
@@ -678,67 +675,89 @@ impl Lumo {
     fn histogram(&mut self, ui: &mut Ui) {
         use image::GenericImageView;
         let key = self.key();
+        let (r, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 94.), Sense::hover());
+        let paint = ui.painter();
+        paint.rect_filled(r, 6., Color32::from_rgb(25, 27, 31));
+        for i in 1..4 {
+            paint.vline(
+                r.left() + r.width() * i as f32 / 4.,
+                r.y_range(),
+                Stroke::new(1., Color32::from_white_alpha(24)),
+            );
+        }
+        paint.rect_stroke(
+            r,
+            6.,
+            Stroke::new(1., Color32::from_gray(62)),
+            egui::StrokeKind::Inside,
+        );
         let Some(img) = self
             .cache
             .get(&key)
             .and_then(|e| e.edited.as_ref().map(|v| &v.1).or(e.original.as_ref()))
         else {
-            let (r, response) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 83.), Sense::hover());
-            ui.painter()
-                .rect_filled(r, 4., Color32::from_rgb(24, 26, 30));
-            for i in 1..8 {
-                ui.painter().vline(
-                    r.left() + r.width() * i as f32 / 8.,
-                    r.y_range(),
-                    Stroke::new(1., Color32::from_gray(45)),
-                );
-            }
-            for i in 1..4 {
-                ui.painter().hline(
-                    r.x_range(),
-                    r.top() + r.height() * i as f32 / 4.,
-                    Stroke::new(1., Color32::from_gray(45)),
-                );
-            }
-            response.on_hover_text("Open a photo to see the RGB histogram");
+            response.on_hover_text("Open an image to see the RGB histogram");
             return;
         };
         let id = Arc::as_ptr(img) as usize;
         if self.desktop.histogram.as_ref().map(|v| (v.0, v.1)) != Some((key, id)) {
-            let mut bins = [[0u32; 64]; 3];
-            for y in 0..96 {
-                for x in 0..128 {
-                    let p = img.get_pixel(x * img.width() / 128, y * img.height() / 96);
-                    for i in 0..3 {
-                        bins[i][p[i] as usize / 4] += 1;
+            let mut bins = [[0u32; 128]; 3];
+            let w = img.width().min(256);
+            let h = img.height().min(192);
+            for y in 0..h {
+                for x in 0..w {
+                    let pixel = img.get_pixel(x * img.width() / w, y * img.height() / h);
+                    if pixel[3] != 0 {
+                        for c in 0..3 {
+                            bins[c][pixel[c] as usize / 2] += 1;
+                        }
                     }
                 }
             }
             self.desktop.histogram = Some((key, id, bins));
         }
         let bins = &self.desktop.histogram.as_ref().unwrap().2;
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 76.), Sense::hover());
-        ui.painter()
-            .rect_filled(r, 5., Color32::from_rgb(23, 25, 29));
-        let max = (*bins.iter().flatten().max().unwrap()).max(1) as f32;
-        for (b, c) in bins
-            .iter()
-            .zip([[246, 118, 105], [114, 201, 139], [99, 169, 240]])
-        {
-            let points = b
+        let mut smoothed = [[0.; 128]; 3];
+        let mut peak = 1f32;
+        for (src, dst) in bins.iter().zip(&mut smoothed) {
+            for (i, v) in dst.iter_mut().enumerate() {
+                for (j, k) in [1., 6., 15., 20., 15., 6., 1.].iter().enumerate() {
+                    *v += src[(i + j).saturating_sub(3).min(127)] as f32 * k;
+                }
+                peak = peak.max(*v);
+            }
+        }
+        let plot = r.shrink(3.);
+        for (data, [red, green, blue]) in
+            smoothed
                 .iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    Pos2::new(
-                        r.left() + r.width() * i as f32 / 63.,
-                        r.bottom() - 3. - 70. * (*n as f32 / max).sqrt(),
-                    )
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(
+                .zip([[231, 100, 87], [103, 198, 129], [80, 157, 251]])
+        {
+            let mut points = Vec::with_capacity(128);
+            let mut fill = egui::Mesh::default();
+            for (i, n) in data.iter().enumerate() {
+                let x = plot.left() + plot.width() * i as f32 / 127.;
+                let point = Pos2::new(
+                    x,
+                    plot.bottom() - plot.height() * 0.94 * (n / peak).powf(0.8),
+                );
+                points.push(point);
+                fill.colored_vertex(point, Color32::from_rgba_unmultiplied(red, green, blue, 52));
+                fill.colored_vertex(
+                    Pos2::new(x, plot.bottom()),
+                    Color32::from_rgba_unmultiplied(red, green, blue, 26),
+                );
+                if i > 0 {
+                    let a = i as u32 * 2;
+                    fill.add_triangle(a - 2, a - 1, a);
+                    fill.add_triangle(a, a - 1, a + 1);
+                }
+            }
+            paint.add(egui::Shape::mesh(fill));
+            paint.add(egui::Shape::line(
                 points,
-                Stroke::new(1.2, Color32::from_rgb(c[0], c[1], c[2])),
+                Stroke::new(1.2, Color32::from_rgb(red, green, blue)),
             ));
         }
     }
@@ -788,6 +807,26 @@ impl Lumo {
                         return;
                     }
                     section(ui, "Histogram", true, |ui| self.histogram(ui));
+                    ui.separator();
+                    section(ui, "Presets", false, |ui| {
+                        ui.add_enabled_ui(!self.docs.is_empty(), |ui| {
+                            for (label, temp, vibrance, sat) in [
+                                ("Natural", 0, 0, 0),
+                                ("Warm light", 25, 12, 0),
+                                ("Cool tones", -25, 8, 0),
+                                ("Monochrome", 0, 0, -100),
+                            ] {
+                                if command(ui, 0, label, false) {
+                                    self.adjust = Adjust {
+                                        tone: [0, 0, temp, 0, vibrance],
+                                        saturation: sat,
+                                        ..Default::default()
+                                    };
+                                }
+                            }
+                        });
+                    });
+
                     ui.separator();
                     ui.scope(|ui| {
                         if self.docs.is_empty() {
@@ -858,25 +897,71 @@ impl Lumo {
                         ui.separator();
                         section(ui, "Resize", false, |ui| {
                             let key = self.key();
-                            if let Some((w, h)) = self.cache.get(&key).and_then(|e| e.dims) {
+                            if let Some((w, h)) = self.cache.get(&key).and_then(|e| {
+                                e.edited
+                                    .as_ref()
+                                    .map(|(_, img)| (img.width(), img.height()))
+                                    .or(e.dims)
+                            }) {
                                 let v = self.desktop.resize.get_or_insert((key, w, h));
                                 if v.0 != key {
                                     *v = (key, w, h);
                                 }
-                                ui.add(
-                                    egui::DragValue::new(&mut v.1)
-                                        .range(1..=65535)
-                                        .prefix("W  "),
-                                );
-                                ui.add(
-                                    egui::DragValue::new(&mut v.2)
-                                        .range(1..=65535)
-                                        .prefix("H  "),
-                                );
-                                let (_, w, h) = *v;
-                                if ui.button("Apply resize").clicked() {
+                                let linked = &mut self.desktop.linked;
+                                ui.horizontal(|ui| {
+                                    let width = ((ui.available_width() - 44.) / 2.).max(44.);
+                                    let field = |ui: &mut Ui, name: &str, val: &mut u32| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(width);
+                                            ui.weak(name);
+                                            ui.add_sized(
+                                                [width, 26.],
+                                                egui::DragValue::new(val)
+                                                    .range(1..=65535)
+                                                    .suffix(" px"),
+                                            )
+                                            .changed()
+                                        })
+                                        .inner
+                                    };
+                                    if field(ui, "Width", &mut v.1) && *linked {
+                                        v.2 = scaled(v.1, h, w);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.add_space(18.);
+                                        if tool(
+                                            ui,
+                                            if *linked { Icon::Link } else { Icon::Unlink },
+                                            "Keep aspect ratio",
+                                            *linked,
+                                            27.,
+                                        ) {
+                                            *linked = !*linked;
+                                            if *linked {
+                                                v.2 = scaled(v.1, h, w);
+                                            }
+                                        }
+                                    });
+                                    if field(ui, "Height", &mut v.2) && *linked {
+                                        v.1 = scaled(v.2, w, h);
+                                    }
+                                });
+                                ui.add_space(4.);
+                                if item(
+                                    ui,
+                                    Icon::Max,
+                                    "Apply resize",
+                                    ui.available_width(),
+                                    true,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    let (_, w, h) = *v;
                                     self.push_op(EditOp::Resize { w, h });
                                 }
+                            } else {
+                                ui.weak("Open an image to resize it");
                             }
                         });
                         ui.separator();

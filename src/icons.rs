@@ -9,6 +9,9 @@ pub enum Icon {
     FlipH = 0xe360,
     FlipV = 0xe362,
     Crop = 0xe0af,
+    Redo = 0xe29f,
+    Link = 0xe108,
+    Unlink = 0xe19c,
     Undo = 0xe2a0,
     Open = 0xe246,
     Save = 0xe0b6,
@@ -55,5 +58,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         FontId::new(rect.width().min(rect.height()), family()),
         color,
     );
-    p.galley(rect.center() - galley.size() * 0.5, galley, color);
+    p.galley(
+        rect.center() - galley.mesh_bounds.center().to_vec2(),
+        galley,
+        color,
+    );
 }

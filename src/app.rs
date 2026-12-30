@@ -178,7 +178,11 @@ fn truncate_file_name(name: &str, limit: usize) -> String {
 
 mod desktop;
 
+#[derive(Clone,Copy)]
+enum Reapply { Op(EditOp), Preview(Adjust) }
+
 pub struct Lumo {
+    redo: HashMap<PageKey,Vec<Reapply>>,
     desktop: desktop::Desktop,
     docs: Vec<Document>,
     cur_doc: usize,
@@ -379,6 +383,7 @@ impl Lumo {
             cache_bytes: 0,
             prefetch_blocked: HashSet::new(),
             edits: HashMap::new(),
+            redo: HashMap::new(),
             adjust: Adjust::default(),
             zoom: Zoom::Fit,
             pan: Vec2::ZERO,
@@ -1068,6 +1073,8 @@ impl Lumo {
         if self.cache.get(&key).map(|e| e.failed.is_some()).unwrap_or(true) {
             return;
         }
+        self.redo.remove(&key);
+        self.desktop.resize=None;
         self.edits.entry(key).or_default().push(op);
         if let Some(e) = self.cache.get_mut(&key) {
             e.edited = None;
@@ -1079,29 +1086,41 @@ impl Lumo {
         }
     }
 
+    fn invalidate_edit(&mut self,key:PageKey) {
+        self.desktop.resize=None;
+        self.desktop.histogram=None;
+        if let Some(e)=self.cache.get_mut(&key){e.edited=None;e.tex_sig=None;}
+    }
+
     fn undo(&mut self) {
-        if !self.adjust.is_neutral() {self.adjust = Adjust::default(); return;}
-        let key = self.key();
-        let popped = self
-            .edits
-            .get_mut(&key)
-            .map(|l| l.pop())
-            .unwrap_or(None);
-        if popped.is_some() {
-            if let Some(e) = self.cache.get_mut(&key) {
-                e.edited = None;
-                e.tex_sig = None;
-            }
-            if self.edits.get(&key).is_some_and(|l| l.is_empty()) {
-                self.edits.remove(&key);
-            }
+        let key=self.key();
+        let change=if !self.adjust.is_neutral(){
+            Reapply::Preview(std::mem::take(&mut self.adjust))
+        }else if let Some(op)=self.edits.get_mut(&key).and_then(Vec::pop){
+            if self.edits[&key].is_empty(){self.edits.remove(&key);}
+            Reapply::Op(op)
+        }else{return;};
+        self.redo.entry(key).or_default().push(change);
+        self.invalidate_edit(key);
+    }
+
+    fn redo(&mut self) {
+        let key=self.key();
+        if !self.adjust.is_neutral(){return;}
+        let Some(change)=self.redo.get_mut(&key).and_then(Vec::pop) else{return;};
+        match change {
+            Reapply::Op(op)=>self.edits.entry(key).or_default().push(op),
+            Reapply::Preview(a)=>self.adjust=a,
         }
+        if self.redo[&key].is_empty(){self.redo.remove(&key);}
+        self.invalidate_edit(key);
     }
 
     fn commit_adjust(&mut self) {
         let a = self.adjust;
         if !a.is_neutral() {
             let key = self.key();
+            self.redo.remove(&key);
             let list = self.edits.entry(key).or_default();
             if a.tone != [0;5] {list.push(EditOp::Tone(a.tone));}
             if a.brightness != 0 {
@@ -1292,7 +1311,9 @@ impl Lumo {
                 actions.push(Action::Copy);
             }
             if i.key_pressed(Key::Z) && ctrl {
-                actions.push(Action::Undo);
+                actions.push(if shift {Action::Redo}else{Action::Undo});
+            } else if i.key_pressed(Key::Y) && ctrl {
+                actions.push(Action::Redo);
             }
             if i.key_pressed(Key::R) && ctrl {
                 actions.push(Action::RotateR);
@@ -1364,6 +1385,7 @@ impl Lumo {
             Action::SaveAs => self.save_dialog(),
             Action::Copy => self.copy_to_clipboard(),
             Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
             Action::RotateL => self.push_op(EditOp::Rotate270),
             Action::RotateR => self.push_op(EditOp::Rotate90),
             Action::FlipH => self.push_op(EditOp::FlipH),
@@ -1839,7 +1861,7 @@ impl Lumo {
                 self.icon_btn(ui, icons::Icon::Next, "Next (→ / Space; PgDn = next file)", Action::Next);
                 ui.separator();
 
-                let padding = ((ui.max_rect().width() - 694.) * 0.5).max(0.);
+                let padding = ((ui.max_rect().width() - 728.) * 0.5).max(0.);
                 ui.add_space(padding);
                 // View mode: shows the current mode, click to switch.
                 let mode_label: String = match self.zoom {
@@ -1873,15 +1895,18 @@ impl Lumo {
                 self.icon_btn_active(
                     ui,
                     icons::Icon::Crop,
-                    "Crop (Ctrl+X): drag a box on the image, Enter applies",
+                    "Crop (Ctrl+Shift+X): drag a box on the image, Enter applies",
                     Action::Crop,
                     self.crop_mode,
                 );
                 ui.separator();
-                self.icon_btn(ui, icons::Icon::Undo, "Undo (Ctrl+Z)", Action::Undo);
+                let can_undo=!self.adjust.is_neutral() || self.edits.contains_key(&self.key());
+                let can_redo=self.adjust.is_neutral() && self.redo.contains_key(&self.key());
+                ui.add_enabled_ui(can_undo, |ui|self.icon_btn(ui, icons::Icon::Undo, "Undo (Ctrl+Z)", Action::Undo));
+                ui.add_enabled_ui(can_redo, |ui|self.icon_btn(ui, icons::Icon::Redo, "Redo (Ctrl+Y or Ctrl+Shift+Z)", Action::Redo));
                 self.icon_btn(ui, icons::Icon::Open, "Open files (Ctrl+O)", Action::Open);
                 self.icon_btn(ui, icons::Icon::Save, "Save a copy", Action::SaveAs);
-                ui.add_space(padding);
+                ui.add_space(padding + (padding * 0.15).min(20.));
                 let narrow=ui.max_rect().width()<710.;
                 if desktop::panel_button(ui,0,"Library",self.desktop.library) {
                     self.desktop.library=!self.desktop.library;
@@ -1929,7 +1954,7 @@ impl Lumo {
             Action::Slideshow=>Icon::Play,Action::CheckUpdates=>Icon::Refresh,Action::RotateL=>Icon::RotateL,
             Action::RotateR=>Icon::RotateR,Action::FlipH=>Icon::FlipH,Action::FlipV=>Icon::FlipV,
             Action::Crop=>Icon::Crop,Action::Grayscale=>Icon::Mono,Action::Sharpen=>Icon::Detail,
-            Action::Undo=>Icon::Undo,_=>Icon::Settings,
+            Action::Redo=>Icon::Redo,Action::Undo=>Icon::Undo,_=>Icon::Settings,
         };
         let text=Self::menu_label(action);
         let (label,key)=text.split_once("  (").unwrap_or((text,""));
@@ -1976,6 +2001,7 @@ impl Lumo {
         let ctx = ui.ctx().clone();
         Self::menu_button(ui, "Edit", |ui| {
             self.menu_action(ui, &ctx, Action::Undo);
+            self.menu_action(ui, &ctx, Action::Redo);
             ui.separator();
             self.menu_action(ui, &ctx, Action::RotateL);
             self.menu_action(ui, &ctx, Action::RotateR);
@@ -2483,10 +2509,11 @@ impl Lumo {
             Action::RotateR => "Rotate right  (Ctrl+R)",
             Action::FlipH => "Flip horizontal  (Ctrl+H)",
             Action::FlipV => "Flip vertical  (Ctrl+V)",
-            Action::Crop => "Crop  (Ctrl+X)",
+            Action::Crop => "Crop  (Ctrl+Shift+X)",
             Action::Grayscale => "Black & white",
             Action::Sharpen => "Sharpen",
             Action::Undo => "Undo  (Ctrl+Z)",
+            Action::Redo => "Redo  (Ctrl+Y)",
             _ => "???",
         }
     }
@@ -2940,8 +2967,11 @@ impl Lumo {
                 Pos2::new(track.min.x, track.min.y + t * (track.height() - thumb_len)),
                 Vec2::new(track.width(), thumb_len),
             );
-            p.rect_filled(track, 4.0, Color32::from_black_alpha(40));
-            p.rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { hover_col } else { idle_col });
+            if resp.hovered() || resp.dragged(){p.rect_filled(track, 4., Color32::from_black_alpha(55));}
+            let inset=if resp.hovered()||resp.dragged(){0.}else{1.5};
+            let thumb=thumb.shrink(inset);
+            p.rect_filled(thumb, 4., if resp.hovered()||resp.dragged(){hover_col}else{idle_col});
+            p.rect_stroke(thumb,4.,egui::Stroke::new(1.,Color32::from_black_alpha(85)),egui::StrokeKind::Outside);
             if resp.dragged() {
                 // Thumb down = view moves down = pan.y decreases (origin up).
                 self.pan.y -= resp.drag_delta().y * (content.y / vp.y);
@@ -2963,8 +2993,11 @@ impl Lumo {
                 Pos2::new(track.min.x + t * (track.width() - thumb_len), track.min.y),
                 Vec2::new(thumb_len, track.height()),
             );
-            p.rect_filled(track, 4.0, Color32::from_black_alpha(40));
-            p.rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { hover_col } else { idle_col });
+            if resp.hovered() || resp.dragged(){p.rect_filled(track, 4., Color32::from_black_alpha(55));}
+            let inset=if resp.hovered()||resp.dragged(){0.}else{1.5};
+            let thumb=thumb.shrink(inset);
+            p.rect_filled(thumb, 4., if resp.hovered()||resp.dragged(){hover_col}else{idle_col});
+            p.rect_stroke(thumb,4.,egui::Stroke::new(1.,Color32::from_black_alpha(85)),egui::StrokeKind::Outside);
             if resp.dragged() {
                 self.pan.x -= resp.drag_delta().x * (content.x / vp.x);
                 self.zoom_anim = None;
@@ -2973,115 +3006,28 @@ impl Lumo {
     }
 
     fn edge_arrows(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, avail: Rect) {
-        let zone_w = 88.0f32.min(avail.width() * 0.4);
-        if zone_w < 8.0 {
-            return;
-        }
-        let left_zone = Rect::from_min_size(avail.min, Vec2::new(zone_w, avail.height()));
-        let right_zone = Rect::from_min_max(
-            Pos2::new(avail.max.x - zone_w, avail.min.y),
-            avail.max,
-        );
-
-        let has_prev = self.selection_has_prev();
-        let has_next = self.selection_has_next();
-        if !has_prev && !has_next {
-            return;
-        }
-
-        let pointer = ctx.input(|i| i.pointer.hover_pos());
-
-        // Interaction first (on top of the pan/crop area), then painting.
-        if has_prev {
-            let resp = ui.interact(left_zone, egui::Id::unique("lumo-edge-left"), egui::Sense::click());
-            if resp.clicked() {
-                self.do_action(ctx, Action::Prev);
-            }
-        }
-        if has_next {
-            let resp = ui.interact(right_zone, egui::Id::unique("lumo-edge-right"), egui::Sense::click());
-            if resp.clicked() {
-                self.do_action(ctx, Action::Next);
-            }
-        }
-
-        let Some(pp) = pointer else { return };
-
-        // Chevron geometry: three joints of an angular ">" arrow.
-        let size = zone_w * 0.62;
-        const CHEVRON: &[(f32, f32)] = &[(-0.34, -0.40), (0.34, 0.0), (-0.34, 0.40)];
-
-        let mid_y = avail.center().y;
-
-        for (left, zone, has) in [
-            (true, left_zone, has_prev),
-            (false, right_zone, has_next),
+        let size=40.0_f32.min(avail.width()*0.28).min(avail.height());
+        if size<20. {return;}
+        let pointer=ctx.input(|i|i.pointer.hover_pos());
+        for (left,available,icon,action) in [
+            (true,self.selection_has_prev(),icons::Icon::Prev,Action::Prev),
+            (false,self.selection_has_next(),icons::Icon::Next,Action::Next),
         ] {
-            if !has {
-                continue;
-            }
-            // Animate to 1 while hovered and back to 0 when the cursor
-            // leaves — painting continues during the fade-out, which keeps
-            // the strip from snapping or leaving artifacts behind.
-            let hovered = zone.contains(pp);
-            let t = ctx.animate_value_with_time(
-                egui::Id::unique(if left { "lumo-edge-left-fade" } else { "lumo-edge-right-fade" }),
-                if hovered { 1.0 } else { 0.0 },
-                0.15,
-            );
-            if t <= 0.01 {
-                continue;
-            }
-            let alpha = ((t * 255.0).round() as u8).clamp(0, 255);
-            let dir = if left { -1.0 } else { 1.0 };
-            let cx = zone.center().x + dir * (1.0 - t) * 12.0; // slide from the edge
-            let cyc = mid_y;
-
-            // Soft gradient: dark at the window edge, fading to transparent
-            // toward the image. Built from thin per-column strips instead of
-            // one big quad — a two-triangle gradient showed hard diagonal
-            // seams on some Windows GL drivers, while per-column strips
-            // render identically everywhere.
-            let mut mesh = egui::Mesh::default();
-            let bands = ((zone_w * 0.6).ceil() as usize).max(8);
-            let step = zone_w / bands as f32;
-            let max_a = ((70.0f32 * t).round()).clamp(0.0, 90.0);
-            let mut prev_col: Option<u32> = None;
-            for i in 0..=bands {
-                let a = (max_a * (1.0 - i as f32 / bands as f32)).round() as u8;
-                let c = Color32::from_black_alpha(a);
-                let x = if left {
-                    zone.min.x + i as f32 * step
-                } else {
-                    zone.max.x - i as f32 * step
-                };
-                let v = mesh.vertices.len() as u32;
-                mesh.colored_vertex(Pos2::new(x, zone.min.y), c);
-                mesh.colored_vertex(Pos2::new(x, zone.max.y), c);
-                if let Some(p) = prev_col {
-                    mesh.add_triangle(p, p + 1, v);
-                    mesh.add_triangle(v, p + 1, v + 1);
-                }
-                prev_col = Some(v);
-            }
-            ui.painter().add(egui::Shape::mesh(mesh));
-
-            // Angular chevron (flaticon right-arrow style) with round joints,
-            // in a light gray so it doesn't glare on bright images.
-            let gray = Color32::from_rgba_unmultiplied(205, 205, 205, 255);
-            let stroke_w = size * 0.15;
-            let stroke = egui::Stroke::new(
-                stroke_w,
-                Color32::from_rgba_unmultiplied(gray.r(), gray.g(), gray.b(), alpha),
-            );
-            let pts: Vec<Pos2> = CHEVRON
-                .iter()
-                .map(|(dx, dy)| Pos2::new(cx + dir * dx * size, cyc + dy * size))
-                .collect();
-            ui.painter().add(egui::Shape::line(pts.clone(), stroke));
-            for p in pts {
-                ui.painter().add(egui::Shape::circle_filled(p, stroke_w * 0.5, stroke.color));
-            }
+            if !available {continue;}
+            let inset=18.+size/2.;
+            let center=Pos2::new(if left{avail.left()+inset}else{avail.right()-inset},avail.center().y);
+            let rect=Rect::from_center_size(center,Vec2::splat(size));
+            let id=ui.scope_id().with(("edge-nav",left));
+            let near=pointer.is_some_and(|pos|avail.contains(pos) && (pos.x-center.x).abs()<size*1.35);
+            let fade=ctx.animate_value_with_time(id,if near{1.}else{0.},0.12);
+            if fade<0.01 && !near {continue;}
+            let response=ui.interact(rect,id,egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked(){self.do_action(ctx,action);}
+            let p=ui.painter();
+            let alpha=if response.hovered(){236.}else{185.};
+            p.circle_filled(center,size/2.,Color32::from_rgba_unmultiplied(22,26,32,(alpha*fade) as u8));
+            p.circle_stroke(center,size/2.,egui::Stroke::new(1.,Color32::from_white_alpha((70.*fade) as u8)));
+            icons::paint(p,rect.shrink(size*0.22),icon,Color32::from_white_alpha((255.*fade) as u8));
         }
     }
 
@@ -3152,7 +3098,7 @@ impl Lumo {
         let to_img = |p: Pos2| Pos2::new((p.x - rect.min.x) / sx, (p.y - rect.min.y) / sy);
 
         if resp.drag_started() {
-            if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
+            if let Some(p) = ctx.input(|i| i.pointer.press_origin()) {
                 let p_img = to_img(p);
                 if rect.contains(p) {
                     self.crop_start = Some(p_img);
@@ -3163,7 +3109,7 @@ impl Lumo {
         if let Some(start) = self.crop_start {
             if resp.dragged() {
                 if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
-                    let p_img = to_img(p);
+                    let p_img = to_img(rect.clamp(p));
                     self.crop_rect = Some(Rect::from_two_pos(start, p_img));
                 }
             }
@@ -3203,12 +3149,14 @@ impl Lumo {
 
             // The bar only shows once the box is finalized (drag released).
             if self.crop_start.is_none() {
-                let bar_w = 252.0;
+                let rect = rect.intersect(ui.clip_rect());
+                let bar_w = 224.0;
                 let bar_h = 40.0;
                 let mut origin = Pos2::new(screen.center().x - bar_w / 2.0, screen.max.y + 10.0);
                 if origin.y + bar_h > rect.max.y {
                     origin.y = (screen.min.y - bar_h - 10.0).max(rect.min.y);
                 }
+                origin.y = origin.y.clamp(rect.top(), (rect.bottom()-bar_h).max(rect.top()));
                 origin.x = origin
                     .x
                     .clamp(rect.min.x, (rect.max.x - bar_w).max(rect.min.x));
@@ -3216,24 +3164,16 @@ impl Lumo {
                 Area::new(egui::Id::unique("lumo-crop"))
                     .fixed_pos(origin)
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.style_mut().spacing.button_padding = Vec2::new(14.0, 9.0);
-                            if ui
-                                .add_sized(
-                                    [132.0, 36.0],
-                                    egui::Button::new("Apply crop (⏎)"),
-                                )
-                                .on_hover_text("Crop to the highlighted area")
-                                .clicked()
-                            {
-                                self.do_action(ctx, Action::CropApply);
-                            }
-                            if ui
-                                .add_sized([104.0, 36.0], egui::Button::new("Cancel (Esc)"))
-                                .clicked()
-                            {
-                                self.do_action(ctx, Action::CropCancel);
-                            }
+                        Frame::popup(ui.style()).inner_margin(5.).corner_radius(9.).show(ui,|ui|{
+                            ui.horizontal(|ui|{
+                                ui.spacing_mut().item_spacing.x=5.;
+                                if desktop::item(ui,icons::Icon::Check,"Apply crop",110.,true,true).on_hover_text("Apply crop · Enter").clicked(){
+                                    self.do_action(ctx,Action::CropApply);
+                                }
+                                if desktop::item(ui,icons::Icon::Close,"Cancel",96.,false,true).on_hover_text("Cancel · Esc").clicked(){
+                                    self.do_action(ctx,Action::CropCancel);
+                                }
+                            });
                         });
                     });
             }
@@ -3298,6 +3238,7 @@ enum Action {
     SaveAs,
     Copy,
     Undo,
+    Redo,
     RotateL,
     RotateR,
     FlipH,
@@ -3607,7 +3548,13 @@ impl eframe::App for Lumo {
             if ui.available_width() >= 710. || !right {
                 self.library_panel(ui);
             }
+            let previous=self.adjust;
             self.studio(ui);
+            if previous!=self.adjust {
+                let key=self.key();
+                self.redo.remove(&key);
+                self.invalidate_edit(key);
+            }
             self.filmstrip(ui);
         }
 
