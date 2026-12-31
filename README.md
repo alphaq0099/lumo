@@ -1,25 +1,25 @@
 <p align="center"><img src="assets/logo.png" width="84" alt=""></p>
 <h1 align="center">lumo</h1>
-<p align="center">An image viewer, photo editor and continuous comic reader for Windows and Linux.</p>
-<p align="center"><a href="#install">Install</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#formats">Formats</a> · <a href="#settings">Settings</a> · <a href="#build">Build</a></p>
+<p align="center"><strong>0.5.0</strong> · Windows and Linux · Rust and egui</p>
+<p align="center">Browse photos, make quick edits and read comics in one desktop app.</p>
+<p align="center"><a href="#install">Install</a> · <a href="#preferences">Preferences</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#formats">Formats</a> · <a href="#build">Build</a></p>
 
-![lumo 0.4.0 with the Library on the left and Adjustments on the right](assets/desktop.png)
+![Lumo 0.5.0 in Graphite with the Library and Adjustments panels open](assets/desktop.png)
 
 ## Getting started
 
-Open a single photo or select several files together. Navigation stays within that selection. Drop more files into the window to add them, or choose **Open folder** to browse a whole directory.
+**Browse a selection.** Open one image or select several files at once. Lumo keeps navigation within your selection. Drop more files into the window to add them, or choose **Open folder** to see a whole directory. Use **View → Panels** to show the Library, filmstrip or Adjustments.
 
-| Task | Where to start |
-| --- | --- |
-| Browse photos | Open **Library** for folders, favorites and history. Use the filmstrip to jump between images. |
-| Edit a photo | Open **Adjustments** for the RGB histogram, presets, light and color controls. Crop, rotate, sharpen or resize, then use **Compare** to check the original. |
-| Read a comic | Open a comic archive or switch to **Reader** for a continuous vertical scroll. Adjust the page width and gap, jump through **Pages**, or press `Esc` to return to the viewer. |
+**Edit a photo.** Start with a preset or adjust light and color while watching the RGB or luminance histogram. Use **Image** to crop, rotate, flip or resize. Choose **Compare** to check your work against the original.
 
-**Keep the original.** Choose **Save a copy** to export your edits separately. For writable images, `Ctrl+S` overwrites the file and keeps a one-time backup. Export individual archive or PDF pages as copies.
+**Read a comic.** Open a CBZ or CBR archive, or choose **Reader** for a selection of images. Scroll continuously, view single pages or read two-page spreads. For manga, enable right-to-left navigation and keep the cover on its own page. Lumo remembers the last page of an archive by default. Bookmarks last for the current session.
+
+> [!TIP]
+> Use **Save As** to keep the original intact or export an archive or PDF page. For writable images, `Ctrl+S` asks before overwriting and keeps a one-time backup by default.
 
 ## Install
 
-[Download the latest published release](https://github.com/alphaq0099/lumo/releases/latest) or [build this branch](#build) for the 0.4.0 interface shown above.
+[Download the latest published release](https://github.com/alphaq0099/lumo/releases/latest) or [build this branch](#build) for the 0.5.0 interface shown above.
 
 | Windows x64 | Use it for |
 | --- | --- |
@@ -44,15 +44,49 @@ under `/usr/local` with sudo, and `./install.sh --uninstall` to remove it
 folder is deleted. You can also run `lumo` straight from the extracted folder
 without installing it.
 
+## Preferences
+
+Press `Ctrl+,` or choose **Edit → Preferences**. Search by setting name across all 11 categories. Changes take effect as you work. Use the reset arrow to undo a single customization or **Reset category** to restore a section.
+
+![Appearance preferences in Light mode with separate background colors for light and dark themes](assets/preferences.png)
+
+| To change | Open |
+| --- | --- |
+| Startup, session history and window position | General |
+| Graphite, Light, System, Midnight or Black themes, accents and interface scale | Appearance |
+| Zoom, interpolation, fullscreen behavior and slideshows | Viewer |
+| Crop guides, resize proportions and histogram mode | Editor |
+| Page layout, direction, gap, width and reading progress | Reader |
+| Mouse wheel behavior, zoom sensitivity and file order | Navigation |
+| Export format, JPEG quality, backups and overwrite prompts | Files & saving |
+| Eco, Balanced or Performance profiles and cache limits | Performance |
+| Key bindings for 21 actions, with conflict detection | Shortcuts |
+| Supported formats and the settings file location | Integration |
+| Automatic update checks and release notes | Updates |
+
+Set **Theme transition** to **0 ms** for instant changes. The default is 200 ms. **Export** saves a copy of your preferences, including shortcuts, for **Import** on another computer.
+
+<details>
+<summary>Configuration file locations</summary>
+
+- Windows — `%APPDATA%\lumo\lumo.conf`
+- Linux — `$HOME/.config/lumo/lumo.conf`
+
+</details>
+
 ## Shortcuts
+
+These are the default bindings. Open **Help → Keyboard shortcuts** to customize them.
 
 | Action | Keys |
 | --- | --- |
+| Preferences | `Ctrl+,` |
 | Add files | `Ctrl+O` |
 | Previous / next page | `←` / `→` or `Backspace` / `Space` |
 | Previous / next file | `Ctrl+↑` / `Ctrl+↓` |
 | Previous / next file in Viewer or page in Reader | `PgUp` / `PgDn` |
 | Fit / actual size | `0` / `1` |
+| Exit Reader | `Esc` |
 | Zoom / pan | Mouse wheel / drag |
 | Fullscreen / slideshow | `F11` or `F` / `S` |
 | Toggle Adjustments | `Ctrl+A` |
@@ -92,39 +126,6 @@ Fetch a prebuilt copy:
 EPUBs are treated like CBZ: lumo lists the image files inside the container in
 natural order (cover, pages…). Text-only EPUBs show an empty album.
 
-## Settings
-
-Preferences live in `%APPDATA%\lumo\lumo.conf` on Windows and `~/.config/lumo/lumo.conf` on Linux.
-
-**File → Files & startup** — reopen the last files when launched without
-arguments (**off by default**) · JPEG save quality (1–100) · sort order for
-opened files (selection order, name A→Z / Z→A natural so `img2` sorts before
-`img10`, newest or oldest first).
-
-**View → Appearance** — light theme · view background color (the area around
-the image) · smooth (antialiased) vs pixelated scaling (pixelated keeps manga
-text crisp at high zoom) · a big, soft zoom-percentage fades in at the bottom
-of the image whenever you zoom, then disappears (its size is adjustable,
-30–150 %).
-
-**View → Window & fullscreen** — remember window size and position · start
-in fullscreen · how long the bars stay up after the mouse moves · clean
-switch (hides the window for the resize moment, masks the Windows ghosting)
-· double-click toggles fullscreen · hide the mouse cursor after N idle
-seconds.
-
-**View → Slideshow timing** — advance every N seconds (0.5–120) · loop back
-to the start · start/stop with `S` or the View menu, `Esc` stops.
-
-**Tools → Reading** — mouse wheel turns pages (one notch = one page,
-`Ctrl`+wheel still zooms) · zoom % per wheel notch · remember zoom between
-pages · fit mode (whole image / fit width / fit height — width/height suit
-tall comic pages) · autoscroll speed.
-
-**Tools → Memory & cache** — low-memory mode · RAM cache size (32–2048 MB).
-
-**About** lets you check for updates, disable automatic checks at launch, or install a Windows update and restart.
-
 ## Desktop integration
 
 <details>
@@ -136,8 +137,7 @@ The installer and MSI register right-click **"Open with lumo"** that receives
 your whole multi-selection (`MultiSelectModel="Player"`), plus *Open with* /
 Default Apps entries (Windows still asks you to confirm a default viewer).
 
-For the **portable** zip, double-click `windows/lumo-open.reg` and fix the exe
-path inside it first. Drag-and-drop onto the window also works anywhere, and
+For the **portable** zip, edit `windows/lumo-open.reg` to point to your executable, then double-click the registry file. Drag-and-drop onto the window also works anywhere, and
 works with mixed selections (images + albums + PDFs).
 
 ### Linux desktop integration

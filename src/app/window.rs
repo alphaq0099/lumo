@@ -49,11 +49,7 @@ impl Lumo {
             }
         }
         let logo = self.logo_texture(&ctx);
-        let bg = if self.theme_light {
-            Color32::from_gray(240)
-        } else {
-            Color32::from_rgb(22, 24, 28)
-        };
+        let bg = root.visuals().extreme_bg_color;
         Panel::top("window-title")
             .resizable(false)
             .exact_size(HEIGHT)
@@ -68,11 +64,7 @@ impl Lumo {
                         id,
                         Rect::from_center_size(Pos2::new(r.left() + 19., y), Vec2::splat(24.)),
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                        if self.theme_light {
-                            Color32::BLACK
-                        } else {
-                            Color32::WHITE
-                        },
+                        Color32::WHITE.lerp_to_gamma(Color32::BLACK, self.light_mix()),
                     );
                 }
                 paint.text(

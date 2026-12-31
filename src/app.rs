@@ -6,12 +6,10 @@ use crate::doc::{self, Document};
 use crate::edit::{self, EditOp};
 use crate::icons;
 use crate::save::Adjust;
-use egui::{
-    Align2, Area, CentralPanel, Color32, ColorImage, Frame, Key, Panel, Pos2, Rect, Vec2,
-};
-use std::path::Path;
+use egui::{Align2, Area, CentralPanel, Color32, ColorImage, Frame, Key, Panel, Pos2, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc, Arc};
+use std::path::Path;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 type Tex = egui::TextureHandle;
@@ -174,13 +172,23 @@ fn truncate_file_name(name: &str, limit: usize) -> String {
 }
 
 mod desktop;
+mod preferences;
+mod reader;
+mod style;
 mod window;
 
-#[derive(Clone,Copy)]
-enum Reapply { Op(EditOp), Preview(Adjust) }
+#[derive(Clone, Copy)]
+enum Reapply {
+    Op(EditOp),
+    Preview(Adjust),
+}
 
 pub struct Lumo {
-    redo: HashMap<PageKey,Vec<Reapply>>,
+    redo: HashMap<PageKey, Vec<Reapply>>,
+    prefs: preferences::Settings,
+    dialog: preferences::Dialog,
+    fade: Option<Box<style::Fade>>,
+    light: bool,
     desktop: desktop::Desktop,
     docs: Vec<Document>,
     cur_doc: usize,
@@ -206,11 +214,6 @@ pub struct Lumo {
     /// When the big zoom-percentage overlay was last triggered (it fades
     /// out after a moment).
     zoom_flash: Option<Instant>,
-    /// Zoom-overlay text size as % of its base size (⚙ → Look).
-    zoom_overlay_size: f32,
-    wheel_zoom_pct: f32, // how much one wheel notch zooms, in %
-    /// Drop decoded pages as soon as you leave them (see ⚙ menu).
-    low_memory: bool,
     last_avail: Rect,
     fullscreen: bool,
     /// Fullscreen chrome auto-hide: show bars until this instant after the
@@ -224,64 +227,17 @@ pub struct Lumo {
     repaint_until: Option<std::time::Instant>,
     /// View size of the previous frame, to detect viewport resizes.
     last_view_size: Vec2,
-    /// Setting: seconds the bars stay up after the last mouse move.
-    chrome_hide_secs: f32,
-    /// Setting: hide the window while switching fullscreen (masks the resize
-    /// garbage on Windows). Default on for Windows builds.
-    fs_mask: bool,
-    /// Setting: double-click on the image toggles fullscreen (instead of
-    /// fit ↔ 100%).
-    dbl_fs: bool,
-    // --- reading behavior ---
-    /// Wheel turns pages instead of zooming (Ctrl+wheel still zooms).
-    wheel_pages: bool,
-    /// Keep zoom/pan when moving between pages.
-    remember_zoom: bool,
-    /// 0 = fit whole image, 1 = fit width, 2 = fit height.
-    fit_mode: i32,
-    /// Autoscroll speed in view-heights per second (hold ↓/↑).
-    autoscroll_speed: f32,
     // --- slideshow ---
     sliding: bool,
     slide_next: Option<Instant>,
-    /// Slideshow interval seconds.
-    slide_secs: f32,
-    /// Slideshow wraps to the first page at the end.
-    slide_loop: bool,
     /// Wheel-line accumulator for the wheel-pages mode.
     wheel_page_acc: f32,
-    // --- look ---
-    /// Light theme instead of dark.
-    theme_light: bool,
-    /// View background color (0xRRGGBB).
-    view_bg: u32,
-    /// Smooth (linear) texture filtering vs pixelated (nearest).
-    smooth_scale: bool,
-    /// Hide the mouse cursor after this many idle seconds in fullscreen (0 = off).
-    hide_cursor_secs: f32,
     cursor_until: Option<Instant>,
-    // --- startup / window ---
-    /// Restore the last window position and size.
-    remember_win: bool,
-    /// Open in fullscreen at launch.
-    start_fs: bool,
     startup_done: bool,
-    /// Reopen the previously opened files when launched without arguments.
-    reopen_last: bool,
     /// Window rect to persist (windowed mode only).
     win_rect: Option<Rect>,
     /// Close-time save has already happened.
     exit_saved: bool,
-    // --- files ---
-    /// JPEG save quality 1-100.
-    jpeg_q: f32,
-    /// 0 = selection order, 1 = name A→Z, 2 = name Z→A, 3 = newest, 4 = oldest.
-    sort_mode: i32,
-    /// Decode cache budget in MB.
-    cache_mb: f32,
-    // --- updates ---
-    /// Setting: check GitHub for a newer release at launch.
-    update_auto: bool,
     update_rx: Option<std::sync::mpsc::Receiver<crate::update::Msg>>,
     update_state: UpdateState,
     /// Exe path the new binary was written to (captured before the swap).
@@ -310,8 +266,15 @@ enum UpdateState {
     Idle,
     Checking,
     Latest,
-    Available { version: String, url: String, size: u64 },
-    Downloading { done: u64, total: u64 },
+    Available {
+        version: String,
+        url: String,
+        size: u64,
+    },
+    Downloading {
+        done: u64,
+        total: u64,
+    },
     Ready,
     Failed(String),
 }
@@ -354,6 +317,11 @@ impl Lumo {
         // so ignore their reopen_last value once and start with it off.
         let reopen_last = Self::load_setting("config_rev", 0.0) >= CONFIG_REV
             && Self::load_setting("reopen_last", 0.0) >= 0.5;
+        let mut prefs = Self::config_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| preferences::Settings::parse(&s))
+            .unwrap_or_default();
+        prefs.reopen_last = reopen_last;
         let docs = if docs.is_empty() && reopen_last {
             Self::load_last_session()
         } else {
@@ -366,9 +334,20 @@ impl Lumo {
         }
         // Window geometry is applied in main.rs before the window is created
         // (win_rect_from_conf); no restore commands needed here.
-        let win_rect = None;
+        let win_rect = Self::win_rect_from_conf().map(|(pos, size)| Rect::from_min_size(pos, size));
         Self {
-            desktop: desktop::Desktop::new(&docs),
+            desktop: {
+                let mut d = desktop::Desktop::new(&docs);
+                d.reader &= prefs.auto_reader;
+                d.width = prefs.reader_width / 100.;
+                d.gap = prefs.gap;
+                d.linked = prefs.linked;
+                d
+            },
+            prefs,
+            dialog: Default::default(),
+            fade: None,
+            light: false,
             panel_open: docs.is_empty(),
             docs,
             cur_doc: 0,
@@ -387,11 +366,6 @@ impl Lumo {
             pan: Vec2::ZERO,
             zoom_anim: None,
             zoom_flash: None,
-            zoom_overlay_size: Self::load_setting("zoom_overlay_size", 70.0)
-                .clamp(30.0, 150.0),
-            wheel_zoom_pct: Self::load_setting("wheel_zoom_pct", 13.0)
-                .clamp(1.0, 80.0),
-            low_memory: Self::load_setting("low_memory", 0.0) >= 0.5,
             last_avail: Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0)),
             fullscreen: false,
             chrome_until: None,
@@ -399,33 +373,14 @@ impl Lumo {
             chrome_anim: 1.0,
             repaint_until: None,
             last_view_size: Vec2::ZERO,
-            chrome_hide_secs: Self::load_setting("chrome_hide_secs", 2.5).clamp(0.0, 10.0),
-            fs_mask: Self::load_setting("fs_mask", if cfg!(windows) { 1.0 } else { 0.0 }) >= 0.5,
-            dbl_fs: Self::load_setting("dbl_fs", 1.0) >= 0.5,
-            wheel_pages: Self::load_setting("wheel_pages", 0.0) >= 0.5,
-            remember_zoom: Self::load_setting("remember_zoom", 0.0) >= 0.5,
-            fit_mode: Self::load_setting("fit_mode", 0.0).round() as i32,
-            autoscroll_speed: Self::load_setting("autoscroll_speed", 0.7),
             sliding: false,
             slide_next: None,
-            slide_secs: Self::load_setting("slide_secs", 4.0).clamp(0.5, 120.0),
-            slide_loop: Self::load_setting("slide_loop", 0.0) >= 0.5,
             wheel_page_acc: 0.0,
-            theme_light: Self::load_setting("theme_light", 0.0) >= 0.5,
-            view_bg: Self::load_setting("view_bg", 0.0).round().clamp(0.0, 16_777_215.0) as u32,
-            smooth_scale: Self::load_setting("smooth_scale", 1.0) >= 0.5,
-            hide_cursor_secs: Self::load_setting("hide_cursor_secs", 0.0).clamp(0.0, 10.0),
             cursor_until: None,
-            remember_win: Self::load_setting("remember_win", 1.0) >= 0.5,
-            start_fs: Self::load_setting("start_fs", 0.0) >= 0.5,
             startup_done: false,
-            reopen_last,
+
             win_rect,
             exit_saved: false,
-            jpeg_q: Self::load_setting("jpeg_q", 92.0).clamp(1.0, 100.0),
-            sort_mode: Self::load_setting("sort_mode", 0.0).round() as i32,
-            cache_mb: Self::load_setting("cache_mb", 128.0).clamp(16.0, 2048.0),
-            update_auto: Self::load_setting("update_check", 1.0) >= 0.5,
             update_rx: None,
             update_state: UpdateState::Idle,
             update_exe: None,
@@ -448,9 +403,9 @@ impl Lumo {
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png"))
             {
                 // The welcome mark sits directly on the canvas. Keep the OS icon untouched.
-                let mut icon=icon;
-                for px in icon.rgba.chunks_exact_mut(4){
-                    px[3]=px[3].min(px[0]);
+                let mut icon = icon;
+                for px in icon.rgba.chunks_exact_mut(4) {
+                    px[3] = px[3].min(px[0]);
                     px[..3].fill(255);
                 }
                 let img = ColorImage::from_rgba_unmultiplied(
@@ -480,14 +435,14 @@ impl Lumo {
 
     /// Cleanup when the shown page changes (keeps zoom when the setting says so).
     fn page_changed(&mut self) {
-        self.desktop.compare=false;
-        self.zoom_flash=None;
+        self.desktop.compare = false;
+        self.zoom_flash = None;
         self.desktop.histogram = None;
         self.desktop.resize = None;
         // A new page means new neighbours: pages the cache cap blocked for
         // prefetching may be worth a fresh attempt now.
         self.prefetch_blocked.clear();
-        if self.remember_zoom {
+        if self.prefs.remember_zoom {
             self.crop_mode = false;
             self.crop_start = None;
             self.crop_rect = None;
@@ -497,15 +452,20 @@ impl Lumo {
         }
         // Manual navigation restarts the slideshow timer.
         if self.sliding {
-            self.slide_next =
-                Some(Instant::now() + std::time::Duration::from_secs_f32(self.slide_secs.max(0.5)));
+            self.slide_next = Some(
+                Instant::now() + std::time::Duration::from_secs_f32(self.prefs.slide_secs.max(0.5)),
+            );
         }
     }
 
     fn goto(&mut self, doc: usize, page: usize) {
         self.commit_adjust();
         self.cur_doc = doc.min(self.docs.len().saturating_sub(1));
-        let pmax = self.docs.get(self.cur_doc).map(|d| d.pages.len()).unwrap_or(1);
+        let pmax = self
+            .docs
+            .get(self.cur_doc)
+            .map(|d| d.pages.len())
+            .unwrap_or(1);
         self.cur_page = if pmax == 0 { 0 } else { page.min(pmax - 1) };
         self.page_changed();
     }
@@ -565,13 +525,20 @@ impl Lumo {
         };
         // ease-out cubic for a natural settle
         let t = 1.0 - (1.0 - a.t).powi(3);
-        (a.from_scale + (ts - a.from_scale) * t, a.from_pan + (tp - a.from_pan) * t)
+        (
+            a.from_scale + (ts - a.from_scale) * t,
+            a.from_pan + (tp - a.from_pan) * t,
+        )
     }
 
     /// Start a new animation from wherever we are displayed right now.
     fn zoom_anim_start(&mut self, fit: f32) {
         let (s, p) = self.zoom_display(fit);
-        self.zoom_anim = Some(ZoomAnim { from_scale: s, from_pan: p, t: 0.0 });
+        self.zoom_anim = Some(ZoomAnim {
+            from_scale: s,
+            from_pan: p,
+            t: 0.0,
+        });
     }
 
     // ------------------------------------------------------- settings
@@ -585,7 +552,9 @@ impl Lumo {
         if cfg!(windows) {
             let appdata = std::env::var_os("APPDATA")?;
             return Some(
-                std::path::PathBuf::from(appdata).join("lumo").join("lumo.conf"),
+                std::path::PathBuf::from(appdata)
+                    .join("lumo")
+                    .join("lumo.conf"),
             );
         }
         let dir = match std::env::var_os("XDG_CONFIG_HOME") {
@@ -619,52 +588,29 @@ impl Lumo {
     }
 
     fn save_settings(&self) {
-        let Some(path) = Self::config_path() else { return };
+        let Some(path) = Self::config_path() else {
+            return;
+        };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        let r = self.win_rect.unwrap_or(Rect::ZERO);
         let txt = format!(
-            "config_rev = {:.0}\nwheel_zoom_pct = {:.1}\nlow_memory = {}\nchrome_hide_secs = {:.1}\nfs_mask = {}\ndbl_fs = {}\n\
-             wheel_pages = {}\nremember_zoom = {}\nfit_mode = {}\nautoscroll_speed = {:.2}\n\
-             slide_secs = {:.1}\nslide_loop = {}\ntheme_light = {}\nview_bg = {}\nsmooth_scale = {}\n\
-             hide_cursor_secs = {:.1}\nremember_win = {}\nstart_fs = {}\nreopen_last = {}\n\
-             win_x = {:.0}\nwin_y = {:.0}\nwin_w = {:.0}\nwin_h = {:.0}\n\
-             jpeg_q = {:.0}\nsort_mode = {}\ncache_mb = {:.0}\nupdate_check = {}\nzoom_overlay_size = {:.0}\n",
-            CONFIG_REV,
-            self.wheel_zoom_pct.round(),
-            if self.low_memory { 1 } else { 0 },
-            self.chrome_hide_secs.clamp(0.0, 10.0),
-            if self.fs_mask { 1 } else { 0 },
-            if self.dbl_fs { 1 } else { 0 },
-            if self.wheel_pages { 1 } else { 0 },
-            if self.remember_zoom { 1 } else { 0 },
-            self.fit_mode.clamp(0, 2),
-            self.autoscroll_speed.clamp(0.05, 5.0),
-            self.slide_secs.clamp(0.5, 120.0),
-            if self.slide_loop { 1 } else { 0 },
-            if self.theme_light { 1 } else { 0 },
-            self.view_bg,
-            if self.smooth_scale { 1 } else { 0 },
-            self.hide_cursor_secs.clamp(0.0, 10.0),
-            if self.remember_win { 1 } else { 0 },
-            if self.start_fs { 1 } else { 0 },
-            if self.reopen_last { 1 } else { 0 },
-            self.win_rect.map(|r| r.min.x).unwrap_or(0.0),
-            self.win_rect.map(|r| r.min.y).unwrap_or(0.0),
-            self.win_rect.map(|r| r.width()).unwrap_or(0.0),
-            self.win_rect.map(|r| r.height()).unwrap_or(0.0),
-            self.jpeg_q.clamp(1.0, 100.0).round(),
-            self.sort_mode.clamp(0, 4),
-            self.cache_mb.clamp(16.0, 2048.0).round(),
-            if self.update_auto { 1 } else { 0 },
-            self.zoom_overlay_size.clamp(30.0, 150.0).round(),
+            "config_rev = {CONFIG_REV}\nwin_x = {}\nwin_y = {}\nwin_w = {}\nwin_h = {}\n{}",
+            r.left(),
+            r.top(),
+            r.width(),
+            r.height(),
+            self.prefs.serialize()
         );
         let _ = std::fs::write(&path, txt);
     }
 
     /// Save the currently open files for the next session (one path per line).
     fn save_last_session(&self) {
-        let Some(cfg) = Self::config_path() else { return };
+        let Some(cfg) = Self::config_path() else {
+            return;
+        };
         let Some(dir) = cfg.parent() else { return };
         let _ = std::fs::create_dir_all(dir);
         let mut txt = String::new();
@@ -681,14 +627,20 @@ impl Lumo {
 
     /// Drop the saved session once reopening is disabled.
     fn clear_last_session() {
-        let Some(cfg) = Self::config_path() else { return };
+        let Some(cfg) = Self::config_path() else {
+            return;
+        };
         let Some(dir) = cfg.parent() else { return };
         let _ = std::fs::remove_file(dir.join("last.txt"));
     }
 
     fn load_last_session() -> Vec<Document> {
-        let Some(cfg) = Self::config_path() else { return Vec::new() };
-        let Some(dir) = cfg.parent() else { return Vec::new() };
+        let Some(cfg) = Self::config_path() else {
+            return Vec::new();
+        };
+        let Some(dir) = cfg.parent() else {
+            return Vec::new();
+        };
         let Ok(txt) = std::fs::read_to_string(dir.join("last.txt")) else {
             return Vec::new();
         };
@@ -709,7 +661,7 @@ impl Lumo {
             self.page_changed();
         } else if self.cur_doc + 1 < self.docs.len() {
             self.goto(self.cur_doc + 1, 0);
-        } else if !self.docs.is_empty() {
+        } else if self.prefs.wrap && !self.docs.is_empty() {
             self.goto(0, 0);
         }
     }
@@ -719,7 +671,7 @@ impl Lumo {
         if self.cur_page > 0 {
             self.cur_page -= 1;
             self.page_changed();
-        } else if !self.docs.is_empty() {
+        } else if !self.docs.is_empty() && (self.cur_doc > 0 || self.prefs.wrap) {
             let d = (self.cur_doc + self.docs.len() - 1) % self.docs.len();
             let n = self.docs.get(d).map(|x| x.pages.len()).unwrap_or(1);
             self.goto(d, n.saturating_sub(1));
@@ -730,11 +682,17 @@ impl Lumo {
         if self.docs.is_empty() {
             return;
         }
+        if !self.prefs.wrap && self.cur_doc + 1 >= self.docs.len() {
+            return;
+        }
         self.goto((self.cur_doc + 1) % self.docs.len(), 0);
     }
 
     fn prev_doc(&mut self) {
         if self.docs.is_empty() {
+            return;
+        }
+        if !self.prefs.wrap && self.cur_doc == 0 {
             return;
         }
         self.goto((self.cur_doc + self.docs.len() - 1) % self.docs.len(), 0);
@@ -744,12 +702,16 @@ impl Lumo {
 
     pub fn open_paths(&mut self, paths: Vec<std::path::PathBuf>) {
         let mut paths = paths;
-        if self.sort_mode != 0 {
+        if self.prefs.sort_mode != 0 {
             paths.sort_by(|a, b| {
-                let ord = match self.sort_mode {
+                let ord = match self.prefs.sort_mode {
                     1 | 2 => nat_cmp(
-                        &a.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
-                        &b.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
+                        &a.file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        &b.file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_default(),
                     ),
                     3 | 4 => a
                         .metadata()
@@ -758,7 +720,7 @@ impl Lumo {
                         .cmp(&b.metadata().and_then(|m| m.modified()).ok()),
                     _ => std::cmp::Ordering::Equal,
                 };
-                if self.sort_mode == 2 || self.sort_mode == 4 {
+                if self.prefs.sort_mode == 2 || self.prefs.sort_mode == 3 {
                     ord.reverse()
                 } else {
                     ord
@@ -773,10 +735,12 @@ impl Lumo {
         if newdocs.is_empty() {
             return;
         }
+        self.remember_page();
         let jump = self.docs.len();
-        self.desktop.reader = newdocs[0].kind == doc::DocKind::Album;
+        self.desktop.reader = self.prefs.auto_reader && newdocs[0].kind == doc::DocKind::Album;
         self.docs.extend(newdocs);
         self.goto(jump, 0);
+        self.resume_page();
     }
 
     fn open_dialog(&mut self) {
@@ -822,6 +786,9 @@ impl Lumo {
     }
 
     fn prefetch(&mut self) {
+        if !self.prefs.prefetch {
+            return;
+        }
         let cur = self.cur_doc;
         let curp = self.cur_page;
         let mut wants: Vec<(PageKey, doc::PageSource)> = Vec::new();
@@ -829,7 +796,7 @@ impl Lumo {
         if let Some(d) = self.docs.get(cur) {
             // In low-memory mode only the immediate neighbours are kept, so
             // there is no point decoding further ahead.
-            let offsets: &[usize] = if self.low_memory {
+            let offsets: &[usize] = if self.prefs.low_memory {
                 &[curp.wrapping_sub(1), curp + 1]
             } else {
                 &[curp + 1, curp + 2, curp.wrapping_sub(1)]
@@ -877,7 +844,7 @@ impl Lumo {
                 // Re-decode of a page we already had: keep the GPU texture
                 // on screen until the fresh pixels are uploaded.
                 e.original = res.0;
-                if res.1 .0 > 0 {
+                if res.1.0 > 0 {
                     e.dims = Some(res.1);
                 }
                 e.failed = res.2;
@@ -907,7 +874,7 @@ impl Lumo {
 
     fn evict(&mut self) {
         self.cache_bytes = self.cache.values().map(|e| e.approx_bytes()).sum();
-        let cap = (self.cache_mb.clamp(16.0, 2048.0) * 1024.0 * 1024.0) as usize;
+        let cap = (self.prefs.cache_mb.clamp(16.0, 2048.0) * 1024.0 * 1024.0) as usize;
         let cur = self.key();
         while self.cache_bytes > cap && self.cache_order.len() > 1 {
             // Evict the entry furthest from the current page (LRU-ish), but
@@ -970,7 +937,7 @@ impl Lumo {
             if k == cur || !self.effective_ops(k).is_empty() {
                 continue;
             }
-            if self.low_memory && !self.in_low_memory_window(k) {
+            if self.prefs.low_memory && !self.in_low_memory_window(k) {
                 removed.push(k);
                 continue;
             }
@@ -1053,9 +1020,13 @@ impl Lumo {
     /// Committed ops, plus the live slider values as a display-only tail.
     fn effective_ops(&self, key: PageKey) -> Vec<EditOp> {
         let mut ops = self.ops(key);
-        if key != self.key() { return ops; }
+        if key != self.key() {
+            return ops;
+        }
         let a = self.adjust;
-        if a.tone != [0;5] {ops.push(EditOp::Tone(a.tone));}
+        if a.tone != [0; 5] {
+            ops.push(EditOp::Tone(a.tone));
+        }
         if a.brightness != 0 {
             ops.push(EditOp::Brightness(a.brightness));
         }
@@ -1070,11 +1041,16 @@ impl Lumo {
 
     fn push_op(&mut self, op: EditOp) {
         let key = self.key();
-        if self.cache.get(&key).map(|e| e.failed.is_some()).unwrap_or(true) {
+        if self
+            .cache
+            .get(&key)
+            .map(|e| e.failed.is_some())
+            .unwrap_or(true)
+        {
             return;
         }
         self.redo.remove(&key);
-        self.desktop.resize=None;
+        self.desktop.resize = None;
         self.edits.entry(key).or_default().push(op);
         if let Some(e) = self.cache.get_mut(&key) {
             e.edited = None;
@@ -1086,33 +1062,46 @@ impl Lumo {
         }
     }
 
-    fn invalidate_edit(&mut self,key:PageKey) {
-        self.desktop.resize=None;
-        self.desktop.histogram=None;
-        if let Some(e)=self.cache.get_mut(&key){e.edited=None;e.tex_sig=None;}
+    fn invalidate_edit(&mut self, key: PageKey) {
+        self.desktop.resize = None;
+        self.desktop.histogram = None;
+        if let Some(e) = self.cache.get_mut(&key) {
+            e.edited = None;
+            e.tex_sig = None;
+        }
     }
 
     fn undo(&mut self) {
-        let key=self.key();
-        let change=if !self.adjust.is_neutral(){
+        let key = self.key();
+        let change = if !self.adjust.is_neutral() {
             Reapply::Preview(std::mem::take(&mut self.adjust))
-        }else if let Some(op)=self.edits.get_mut(&key).and_then(Vec::pop){
-            if self.edits[&key].is_empty(){self.edits.remove(&key);}
+        } else if let Some(op) = self.edits.get_mut(&key).and_then(Vec::pop) {
+            if self.edits[&key].is_empty() {
+                self.edits.remove(&key);
+            }
             Reapply::Op(op)
-        }else{return;};
+        } else {
+            return;
+        };
         self.redo.entry(key).or_default().push(change);
         self.invalidate_edit(key);
     }
 
     fn redo(&mut self) {
-        let key=self.key();
-        if !self.adjust.is_neutral(){return;}
-        let Some(change)=self.redo.get_mut(&key).and_then(Vec::pop) else{return;};
-        match change {
-            Reapply::Op(op)=>self.edits.entry(key).or_default().push(op),
-            Reapply::Preview(a)=>self.adjust=a,
+        let key = self.key();
+        if !self.adjust.is_neutral() {
+            return;
         }
-        if self.redo[&key].is_empty(){self.redo.remove(&key);}
+        let Some(change) = self.redo.get_mut(&key).and_then(Vec::pop) else {
+            return;
+        };
+        match change {
+            Reapply::Op(op) => self.edits.entry(key).or_default().push(op),
+            Reapply::Preview(a) => self.adjust = a,
+        }
+        if self.redo[&key].is_empty() {
+            self.redo.remove(&key);
+        }
         self.invalidate_edit(key);
     }
 
@@ -1122,7 +1111,9 @@ impl Lumo {
             let key = self.key();
             self.redo.remove(&key);
             let list = self.edits.entry(key).or_default();
-            if a.tone != [0;5] {list.push(EditOp::Tone(a.tone));}
+            if a.tone != [0; 5] {
+                list.push(EditOp::Tone(a.tone));
+            }
             if a.brightness != 0 {
                 list.push(EditOp::Brightness(a.brightness));
             }
@@ -1142,10 +1133,7 @@ impl Lumo {
 
     fn current_image(&mut self) -> Option<Arc<image::DynamicImage>> {
         let key = self.key();
-        let missing = self
-            .cache
-            .get(&key)
-            .is_some_and(|e| e.original.is_none());
+        let missing = self.cache.get(&key).is_some_and(|e| e.original.is_none());
         if missing {
             // Save / copy / edit want the real pixels: re-decode right now
             // (the page's source is known). A single one-off decode is cheap
@@ -1184,13 +1172,28 @@ impl Lumo {
             .file_name()
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_else(|| "image.png".into());
+        let mut name = std::path::PathBuf::from(name);
+        if self.prefs.copy_suffix {
+            let ext = name.extension().map(|e| e.to_owned());
+            name.set_file_name(format!(
+                "{}-copy",
+                name.file_stem().unwrap_or_default().to_string_lossy()
+            ));
+            if let Some(ext) = ext {
+                name.as_mut_os_string().push(".");
+                name.as_mut_os_string().push(ext);
+            }
+        }
+        if self.prefs.export_format > 0 {
+            name.set_extension(["", "png", "jpg", "webp", "tiff", "bmp"][self.prefs.export_format]);
+        }
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Save As")
-            .set_file_name(&name)
+            .set_file_name(name.to_string_lossy())
             .add_filter("Images", crate::archive::ALL_EXTS)
             .save_file()
         {
-            match crate::save::save_as(&image, &path, self.jpeg_q.clamp(1.0, 100.0) as u8) {
+            match crate::save::save_as(&image, &path, self.prefs.jpeg_q.clamp(1.0, 100.0) as u8) {
                 Ok(()) => self.flash = Some((format!("Saved {}", path.display()), Instant::now())),
                 Err(e) => self.toast = Some((format!("Save failed: {e}"), Instant::now())),
             }
@@ -1201,29 +1204,47 @@ impl Lumo {
         let Some(src) = self.doc().and_then(|d| d.pages.get(self.cur_page)).cloned() else {
             return;
         };
-        let Some(image) = self.current_image() else { return };
+        let Some(image) = self.current_image() else {
+            return;
+        };
         let path = match &src {
             doc::PageSource::File(p) => p.clone(),
             _ => {
                 self.toast = Some((
-                    "This page lives inside an archive/PDF — use Save As (Ctrl+Shift+S).".into(),
+                    "Use File → Save As to export an archive or PDF page.".into(),
                     Instant::now(),
                 ));
                 return;
             }
         };
-        let has_edits = !self.ops(self.key()).is_empty();
-        match crate::save::overwrite(&image, &path, has_edits, self.jpeg_q.clamp(1.0, 100.0) as u8) {
-            Ok(()) => {
-                self.flash =
-                    Some((format!("Saved {}", path.display()), Instant::now()))
-            }
+        let has_edits = !self.effective_ops(self.key()).is_empty();
+        if has_edits
+            && self.prefs.confirm_save
+            && rfd::MessageDialog::new()
+                .set_title("Overwrite image?")
+                .set_description(path.display().to_string())
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                != rfd::MessageDialogResult::Ok
+        {
+            return;
+        }
+        match crate::save::overwrite(
+            &image,
+            &path,
+            has_edits,
+            self.prefs.backup,
+            self.prefs.jpeg_q.clamp(1.0, 100.0) as u8,
+        ) {
+            Ok(()) => self.flash = Some((format!("Saved {}", path.display()), Instant::now())),
             Err(e) => self.toast = Some((format!("{e}"), Instant::now())),
         }
     }
 
     fn copy_to_clipboard(&mut self) {
-        let Some(image) = self.current_image() else { return };
+        let Some(image) = self.current_image() else {
+            return;
+        };
         let rgba = image.to_rgba8();
         match arboard::Clipboard::new().and_then(|mut cb| {
             cb.set_image(arboard::ImageData {
@@ -1240,101 +1261,62 @@ impl Lumo {
     // ------------------------------------------------------- input
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.desktop.reader {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.toggle_reader();
-                return;
-            }
-            if ctx.input(|i| i.key_pressed(Key::PageDown) || i.key_pressed(Key::Space) || i.key_pressed(Key::ArrowRight)) { self.next_page(); }
-            if ctx.input(|i| i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowLeft)) { self.prev_page(); }
-            if ctx.input(|i| i.key_pressed(Key::F11)) { self.do_action(ctx, Action::Fullscreen); }
+        let bound = ctx.input(|i| self.prefs.pressed(i));
+        if bound == Some(Action::Preferences) {
+            self.show_prefs(0);
             return;
         }
-        let mut actions: Vec<Action> = Vec::new();
-        let crop_mode = self.crop_mode;
-        // Computed outside the input closure: egui 0.37 guards the whole
-        // Context with one RwLock, so ctx.memory() nested inside ctx.input()
-        // would deadlock.
-        let no_focused_widget = ctx.memory(|m| m.focused().is_none());
-
-        ctx.input(|i| {
-            let ctrl = i.modifiers.ctrl;
-            let shift = i.modifiers.shift;
-            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space) {
-                actions.push(Action::Next);
-            }
-            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::Backspace) {
-                actions.push(Action::Prev);
-            }
-            if i.key_pressed(Key::ArrowDown) && ctrl {
-                actions.push(Action::NextDoc);
-            }
-            if i.key_pressed(Key::ArrowUp) && ctrl {
-                actions.push(Action::PrevDoc);
-            }
-            if i.key_pressed(Key::PageDown) && !ctrl {
-                actions.push(Action::NextDoc);
-            }
-            if i.key_pressed(Key::PageUp) && !ctrl {
-                actions.push(Action::PrevDoc);
-            }
-            if i.key_pressed(Key::Home) {
-                actions.push(Action::First);
-            }
-            if i.key_pressed(Key::End) {
-                actions.push(Action::Last);
-            }
-            // When eframe hands us plain letters, keyboards may differ on layout.
-            if i.key_pressed(Key::Equals) {
-                actions.push(Action::ZoomIn);
-            }
-            if i.key_pressed(Key::Minus) {
-                actions.push(Action::ZoomOut);
-            }
-            if i.key_pressed(Key::Num0) {
-                actions.push(Action::Fit);
-            }
-            if i.key_pressed(Key::Num1) {
-                actions.push(Action::Zoom100);
-            }
-            if i.key_pressed(Key::O) && ctrl && !shift {
-                actions.push(Action::Open);
-            }
-            if i.key_pressed(Key::S) && ctrl {
-                if shift {
-                    actions.push(Action::SaveAs);
-                } else {
-                    actions.push(Action::Save);
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.desktop.reader {
+            match bound {
+                Some(Action::LeaveReader) => self.toggle_reader(),
+                Some(Action::Next) => self.turn(!self.prefs.rtl),
+                Some(Action::Prev) => self.turn(self.prefs.rtl),
+                Some(Action::NextDoc) => self.next_doc(),
+                Some(Action::PrevDoc) => self.prev_doc(),
+                Some(Action::Fullscreen) => self.do_action(ctx, Action::Fullscreen),
+                _ => {
+                    if ctx.input(|i| i.key_pressed(Key::PageDown) || i.key_pressed(Key::Space)) {
+                        self.turn(true);
+                    }
+                    if ctx.input(|i| i.key_pressed(Key::PageUp)) {
+                        self.turn(false);
+                    }
                 }
             }
-            if i.key_pressed(Key::C) && ctrl {
-                actions.push(Action::Copy);
+            return;
+        }
+        let mut actions = Vec::new();
+        let crop_mode = self.crop_mode;
+        if let Some(action) = bound.filter(|a| *a != Action::LeaveReader) {
+            if !ctx.input(|i| {
+                i.key_pressed(Key::Escape) && (crop_mode || self.fullscreen || self.sliding)
+            }) {
+                actions.push(action);
             }
-            if i.key_pressed(Key::Z) && ctrl {
-                actions.push(if shift {Action::Redo}else{Action::Undo});
-            } else if i.key_pressed(Key::Y) && ctrl {
+        }
+        ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl;
+            for (key, action) in [
+                (Key::Space, Action::Next),
+                (Key::Backspace, Action::Prev),
+                (Key::PageDown, Action::NextDoc),
+                (Key::PageUp, Action::PrevDoc),
+                (Key::Home, Action::First),
+                (Key::End, Action::Last),
+                (Key::Equals, Action::ZoomIn),
+                (Key::Minus, Action::ZoomOut),
+                (Key::F, Action::Fullscreen),
+                (Key::S, Action::Slideshow),
+            ] {
+                if i.key_pressed(key) && !ctrl && bound.is_none() {
+                    actions.push(action);
+                }
+            }
+            if ctrl && i.modifiers.shift && i.key_pressed(Key::Z) {
                 actions.push(Action::Redo);
-            }
-            if i.key_pressed(Key::R) && ctrl {
-                actions.push(Action::RotateR);
-            }
-            if i.key_pressed(Key::L) && ctrl {
-                actions.push(Action::RotateL);
-            }
-            if i.key_pressed(Key::H) && ctrl {
-                actions.push(Action::FlipH);
-            }
-            if i.key_pressed(Key::V) && ctrl {
-                actions.push(Action::FlipV);
-            }
-            if i.key_pressed(Key::F11) || (i.key_pressed(Key::F) && !ctrl) {
-                actions.push(Action::Fullscreen);
-            }
-            if i.key_pressed(Key::A) && ctrl {
-                actions.push(Action::Panel);
-            }
-            if i.key_pressed(Key::X) && (ctrl && shift) {
-                actions.push(Action::Crop);
             }
             if i.key_pressed(Key::Enter) && crop_mode {
                 actions.push(Action::CropApply);
@@ -1348,11 +1330,6 @@ impl Lumo {
             if i.key_pressed(Key::Escape) && !crop_mode && !self.fullscreen && self.sliding {
                 actions.push(Action::Slideshow);
             }
-            // S starts/stops the slideshow (only when no text field has focus).
-            if i.key_pressed(Key::S) && !ctrl && no_focused_widget {
-                actions.push(Action::Slideshow);
-            }
-            let _ = shift;
         });
 
         for a in actions {
@@ -1361,7 +1338,9 @@ impl Lumo {
     }
 
     fn do_action(&mut self, ctx: &egui::Context, a: Action) {
-        if !matches!(a,Action::Compare) {self.desktop.compare=false;}
+        if !matches!(a, Action::Compare) {
+            self.desktop.compare = false;
+        }
         match a {
             Action::Next => self.next_page(),
             Action::Prev => self.prev_page(),
@@ -1391,7 +1370,10 @@ impl Lumo {
             Action::RotateR => self.push_op(EditOp::Rotate90),
             Action::FlipH => self.push_op(EditOp::FlipH),
             Action::FlipV => self.push_op(EditOp::FlipV),
-            Action::Compare => { self.desktop.compare = !self.desktop.compare; self.crop_mode=false; },
+            Action::Compare => {
+                self.desktop.compare = !self.desktop.compare;
+                self.crop_mode = false;
+            }
             Action::Sharpen => self.push_op(EditOp::Sharpen),
             Action::Crop => {
                 self.crop_mode = !self.crop_mode;
@@ -1421,11 +1403,11 @@ impl Lumo {
                 // Windows ghosts (stale window copies) and can flash black
                 // while it resizes the window for fullscreen. Hide the window
                 // for the ~100 ms the switch takes so none of that is visible.
-                if self.fs_mask {
+                if self.prefs.fs_mask {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-                if self.fs_mask {
+                if self.prefs.fs_mask {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
@@ -1438,7 +1420,9 @@ impl Lumo {
                 if self.fullscreen {
                     self.chrome_until = Some(
                         std::time::Instant::now()
-                            + std::time::Duration::from_secs_f32(self.chrome_hide_secs.max(0.0)),
+                            + std::time::Duration::from_secs_f32(
+                                self.prefs.chrome_hide_secs.max(0.0),
+                            ),
                     );
                 } else {
                     self.chrome_until = None;
@@ -1448,8 +1432,9 @@ impl Lumo {
             Action::Slideshow => {
                 self.sliding = !self.sliding;
                 if self.sliding {
-                    let secs = self.slide_secs.clamp(0.5, 120.0);
-                    self.slide_next = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+                    let secs = self.prefs.slide_secs.clamp(0.5, 120.0);
+                    self.slide_next =
+                        Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
                     self.flash = Some((
                         format!("Slideshow on — every {:.0} s (S or Esc to stop)", secs),
                         Instant::now(),
@@ -1463,6 +1448,8 @@ impl Lumo {
                 self.start_update_check(ctx);
                 self.flash = Some(("Checking for updates…".into(), Instant::now()));
             }
+            Action::Preferences => self.show_prefs(0),
+            Action::LeaveReader => self.toggle_reader(),
             Action::Exit => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1502,7 +1489,8 @@ impl Lumo {
         self.zoom_anim = None;
     }
 
-    fn fit_scale(&self, avail: Vec2, ctx: &egui::Context) -> f32 {        let Some(tex) = self.best_texture_size(ctx) else {
+    fn fit_scale(&self, avail: Vec2, ctx: &egui::Context) -> f32 {
+        let Some(tex) = self.best_texture_size(ctx) else {
             return 1.0;
         };
         if tex.x <= 0.0 || tex.y <= 0.0 {
@@ -1510,17 +1498,20 @@ impl Lumo {
         }
         let fx = avail.x / tex.x;
         let fy = avail.y / tex.y;
-        match self.fit_mode {
-            1 => fx,          // fit width
-            2 => fy,          // fit height
+        let fit = match self.prefs.fit_mode {
+            1 => fx,         // fit width
+            2 => fy,         // fit height
             _ => fx.min(fy), // fit whole image
-        }
+        };
+        if self.prefs.upscale { fit } else { fit.min(1.) }
     }
 
     fn best_texture_size(&self, _ctx: &egui::Context) -> Option<Vec2> {
         let key = self.key();
         let e = self.cache.get(&key)?;
-        if self.desktop.compare {return e.dims.map(|(w,h)|Vec2::new(w as f32,h as f32));}
+        if self.desktop.compare {
+            return e.dims.map(|(w, h)| Vec2::new(w as f32, h as f32));
+        }
         if let Some((_, img)) = e.edited.as_ref() {
             return Some(Vec2::new(img.width() as f32, img.height() as f32));
         }
@@ -1542,10 +1533,7 @@ impl Lumo {
                 p.clamp(vp_v - size_v, 0.0)
             }
         };
-        Vec2::new(
-            axis(pan.x, vp.x, size.x),
-            axis(pan.y, vp.y, size.y),
-        )
+        Vec2::new(axis(pan.x, vp.x, size.x), axis(pan.y, vp.y, size.y))
     }
 
     fn view_origin(&self, avail: Rect, ctx: &egui::Context) -> Pos2 {
@@ -1590,7 +1578,11 @@ impl Lumo {
             return Prepared::Failed(f);
         }
 
-        let ops = if self.desktop.compare {Vec::new()}else{self.effective_ops(key)};
+        let ops = if self.desktop.compare {
+            Vec::new()
+        } else {
+            self.effective_ops(key)
+        };
         let sig = edit::signature(&ops);
 
         // On a clean view (no edits, Adjust panel closed) the decoded pixels
@@ -1627,8 +1619,7 @@ impl Lumo {
                 let need = need_w.min(base.0.max(1) as f32);
                 let covers = ew > 0 && ew as f32 >= need * 0.999;
                 let wasteful = ew as f32 > need * 2.2;
-                let res_change =
-                    ops.is_empty() && !self.panel_open && (!covers || wasteful);
+                let res_change = ops.is_empty() && !self.panel_open && (!covers || wasteful);
                 let src = if !ops.is_empty() || self.panel_open || res_change {
                     entry.source.clone()
                 } else {
@@ -1678,7 +1669,7 @@ impl Lumo {
         } else {
             f32::INFINITY
         };
-        let tex_sig = format!("{sig}:{}", if self.smooth_scale { "s" } else { "n" });
+        let tex_sig = format!("{sig}:{}", if self.prefs.smooth_scale { "s" } else { "n" });
         let entry = self.cache.get_mut(&key).unwrap();
         let want_dims: Option<(u32, u32)> = if ops.is_empty() {
             let bucket = preview_tex_dims(base, need_w);
@@ -1703,8 +1694,8 @@ impl Lumo {
         } else {
             None
         };
-        let sig_same = entry.tex_sig.as_deref() == Some(tex_sig.as_str())
-            && entry.texture.is_some();
+        let sig_same =
+            entry.tex_sig.as_deref() == Some(tex_sig.as_str()) && entry.texture.is_some();
         let rebuild = !sig_same || want_dims.is_some();
         let build_dims = want_dims.or(entry.tex_dims).unwrap_or(base);
 
@@ -1718,7 +1709,7 @@ impl Lumo {
             let tex = ctx.load_texture(
                 "lumo-page",
                 col,
-                if self.smooth_scale {
+                if self.prefs.smooth_scale {
                     egui::TextureOptions::LINEAR
                 } else {
                     egui::TextureOptions::NEAREST
@@ -1752,7 +1743,7 @@ impl Lumo {
         }
         let fx = avail.width() / base.0.max(1) as f32;
         let fy = avail.height() / base.1.max(1) as f32;
-        let fit = match self.fit_mode {
+        let fit = match self.prefs.fit_mode {
             1 => fx,
             2 => fy,
             _ => fx.min(fy),
@@ -1780,7 +1771,11 @@ impl Lumo {
 
     /// View background color from the stored 0xRRGGBB value.
     fn bg_color(v: u32) -> Color32 {
-        Color32::from_rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+        Color32::from_rgb(
+            ((v >> 16) & 0xFF) as u8,
+            ((v >> 8) & 0xFF) as u8,
+            (v & 0xFF) as u8,
+        )
     }
 
     fn topbar(&mut self, ui: &mut egui::Ui) {
@@ -1817,9 +1812,17 @@ impl Lumo {
             ui.add_space(2.0);
 
             if self.desktop.reader {
-                ui.horizontal(|ui|{
-                    if desktop::item(ui,icons::Icon::Back,"Exit reader",110.,false,true).clicked(){self.toggle_reader();}
-                    if let Some(d)=self.doc(){ui.strong(truncate_file_name(&d.label,25));}ui.weak("Continuous");
+                ui.horizontal(|ui| {
+                    if desktop::item(ui, icons::Icon::Back, "Exit reader", 110., false, true)
+                        .clicked()
+                    {
+                        self.toggle_reader();
+                    }
+                    if let Some(d) = self.doc() {
+                        ui.strong(truncate_file_name(&d.label, 25));
+                    }
+                    ui.weak(reader::MODES[self.prefs.read_mode]);
+                    self.menu_reader(ui);
                 });
                 self.reading_bar(ui);
                 return;
@@ -1830,20 +1833,34 @@ impl Lumo {
             egui::MenuBar::new()
                 .config(Self::menu_config())
                 .ui(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let compact = ui.available_width() < 620.;
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.spacing_mut().button_padding = Vec2::new(if compact { 4. } else { 9. }, 5.);
+                    ui.spacing_mut().interact_size.y = 28.;
                     self.menu_file(ui);
-                    self.menu_view(ui);
                     self.menu_edit(ui);
+                    self.menu_view(ui);
+                    self.menu_image(ui);
                     self.menu_adjustments(ui);
+                    self.menu_reader(ui);
                     self.menu_tools(ui);
                     self.menu_about(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if desktop::item(ui,icons::Icon::Book,"Reader",86.,false,true).clicked(){self.toggle_reader();}
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.available_width() > 90.
+                            && desktop::item(ui, icons::Icon::Book, "Reader", 86., false, true)
+                                .clicked()
+                        {
+                            self.toggle_reader();
+                        }
                     });
-
                 });
 
-            ui.separator();
+            let (_, line) = ui.allocate_space(Vec2::new(ui.available_width(), 1.));
+            ui.painter().hline(
+                ui.clip_rect().x_range(),
+                line.center().y,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(2.0);
@@ -1853,8 +1870,18 @@ impl Lumo {
                 // One pair of arrows does both jobs: within a multi-page album
                 // they step page by page, and at the ends they cross into the
                 // neighbouring file. PgUp/PgDn jump files directly.
-                self.icon_btn(ui, icons::Icon::Prev, "Previous (← / Space; PgUp = previous file)", Action::Prev);
-                self.icon_btn(ui, icons::Icon::Next, "Next (→ / Space; PgDn = next file)", Action::Next);
+                self.icon_btn(
+                    ui,
+                    icons::Icon::Prev,
+                    "Previous (← / Space; PgUp = previous file)",
+                    Action::Prev,
+                );
+                self.icon_btn(
+                    ui,
+                    icons::Icon::Next,
+                    "Next (→ / Space; PgDn = next file)",
+                    Action::Next,
+                );
                 ui.separator();
 
                 let padding = ((ui.max_rect().width() - 728.) * 0.5).max(0.);
@@ -1882,12 +1909,33 @@ impl Lumo {
                     }
                 }
                 ui.separator();
-                self.icon_btn(ui,icons::Icon::Plus,"Zoom in (+)",Action::ZoomIn);
-                self.icon_btn(ui,icons::Icon::Minus,"Zoom out (−)",Action::ZoomOut);ui.separator();
-                self.icon_btn(ui, icons::Icon::RotateL, "Rotate left (Ctrl+L)", Action::RotateL);
-                self.icon_btn(ui, icons::Icon::RotateR, "Rotate right (Ctrl+R)", Action::RotateR);
-                self.icon_btn(ui, icons::Icon::FlipH, "Flip horizontal (Ctrl+H)", Action::FlipH);
-                self.icon_btn(ui, icons::Icon::FlipV, "Flip vertical (Ctrl+V)", Action::FlipV);
+                self.icon_btn(ui, icons::Icon::Plus, "Zoom in (+)", Action::ZoomIn);
+                self.icon_btn(ui, icons::Icon::Minus, "Zoom out (−)", Action::ZoomOut);
+                ui.separator();
+                self.icon_btn(
+                    ui,
+                    icons::Icon::RotateL,
+                    "Rotate left (Ctrl+L)",
+                    Action::RotateL,
+                );
+                self.icon_btn(
+                    ui,
+                    icons::Icon::RotateR,
+                    "Rotate right (Ctrl+R)",
+                    Action::RotateR,
+                );
+                self.icon_btn(
+                    ui,
+                    icons::Icon::FlipH,
+                    "Flip horizontal (Ctrl+H)",
+                    Action::FlipH,
+                );
+                self.icon_btn(
+                    ui,
+                    icons::Icon::FlipV,
+                    "Flip vertical (Ctrl+V)",
+                    Action::FlipV,
+                );
                 self.icon_btn_active(
                     ui,
                     icons::Icon::Crop,
@@ -1896,25 +1944,42 @@ impl Lumo {
                     self.crop_mode,
                 );
                 ui.separator();
-                let can_undo=!self.adjust.is_neutral() || self.edits.contains_key(&self.key());
-                let can_redo=self.adjust.is_neutral() && self.redo.contains_key(&self.key());
-                ui.add_enabled_ui(can_undo, |ui|self.icon_btn(ui, icons::Icon::Undo, "Undo (Ctrl+Z)", Action::Undo));
-                ui.add_enabled_ui(can_redo, |ui|self.icon_btn(ui, icons::Icon::Redo, "Redo (Ctrl+Y or Ctrl+Shift+Z)", Action::Redo));
+                let can_undo = !self.adjust.is_neutral() || self.edits.contains_key(&self.key());
+                let can_redo = self.adjust.is_neutral() && self.redo.contains_key(&self.key());
+                ui.add_enabled_ui(can_undo, |ui| {
+                    self.icon_btn(ui, icons::Icon::Undo, "Undo (Ctrl+Z)", Action::Undo)
+                });
+                ui.add_enabled_ui(can_redo, |ui| {
+                    self.icon_btn(
+                        ui,
+                        icons::Icon::Redo,
+                        "Redo (Ctrl+Y or Ctrl+Shift+Z)",
+                        Action::Redo,
+                    )
+                });
                 self.icon_btn(ui, icons::Icon::Open, "Open files (Ctrl+O)", Action::Open);
                 self.icon_btn(ui, icons::Icon::Save, "Save a copy", Action::SaveAs);
                 // Reserve exactly three buttons and the two intervening gaps.
-                let group_width=90.+2.*ui.spacing().item_spacing.x;
-                let space=ui.max_rect().right()-ui.next_widget_position().x-group_width;
-                if space>0. {ui.add_space(space); }
-                let narrow=ui.max_rect().width()<710.;
-                if desktop::panel_button(ui,0,"Library",self.desktop.library) {
-                    self.desktop.library=!self.desktop.library;
-                    if narrow && self.desktop.library { self.panel_open=false; }
+                let group_width = 90. + 2. * ui.spacing().item_spacing.x;
+                let space = ui.max_rect().right() - ui.next_widget_position().x - group_width;
+                if space > 0. {
+                    ui.add_space(space);
                 }
-                if desktop::panel_button(ui,1,"Filmstrip",self.desktop.strip) { self.desktop.strip=!self.desktop.strip; }
-                if desktop::panel_button(ui,2,"Adjustments",self.panel_open) {
-                    self.panel_open=!self.panel_open;
-                    if narrow && self.panel_open { self.desktop.library=false; }
+                let narrow = ui.max_rect().width() < 710.;
+                if desktop::panel_button(ui, 0, "Library", self.desktop.library) {
+                    self.desktop.library = !self.desktop.library;
+                    if narrow && self.desktop.library {
+                        self.panel_open = false;
+                    }
+                }
+                if desktop::panel_button(ui, 1, "Filmstrip", self.desktop.strip) {
+                    self.desktop.strip = !self.desktop.strip;
+                }
+                if desktop::panel_button(ui, 2, "Adjustments", self.panel_open) {
+                    self.panel_open = !self.panel_open;
+                    if narrow && self.panel_open {
+                        self.desktop.library = false;
+                    }
                 }
             });
             ui.add_space(2.0);
@@ -1930,50 +1995,172 @@ impl Lumo {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     }
 
-    fn menu_button(
-        ui: &mut egui::Ui,
-        label: &str,
-        add: impl FnOnce(&mut egui::Ui),
-    ) {
+    fn menu_button(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
         let _ = egui::containers::menu::MenuButton::new(label)
             .config(Self::menu_config())
-            .ui(ui, |ui|{
-                ui.set_min_width(222.);
-                ui.spacing_mut().item_spacing.y=2.;
+            .ui(ui, |ui| {
+                ui.set_width(222.);
+                ui.spacing_mut().item_spacing.y = 2.;
                 add(ui);
             });
     }
 
     fn menu_action(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: Action) {
         use icons::Icon;
-        let icon=match action{
-            Action::Open=>Icon::Open,Action::Save=>Icon::Disk,Action::SaveAs=>Icon::Save,Action::Copy=>Icon::Copy,
-            Action::Exit=>Icon::Exit,Action::Fit=>Icon::Fit,Action::ZoomIn=>Icon::Plus,Action::ZoomOut=>Icon::Minus,
-            Action::Zoom100=>Icon::Focus,Action::Panel=>Icon::Sliders,Action::Fullscreen=>Icon::Max,
-            Action::Slideshow=>Icon::Play,Action::CheckUpdates=>Icon::Refresh,Action::RotateL=>Icon::RotateL,
-            Action::RotateR=>Icon::RotateR,Action::FlipH=>Icon::FlipH,Action::FlipV=>Icon::FlipV,
-            Action::Crop=>Icon::Crop,Action::Compare=>Icon::Focus,Action::Sharpen=>Icon::Detail,
-            Action::Redo=>Icon::Redo,Action::Undo=>Icon::Undo,_=>Icon::Settings,
+        let icon = match action {
+            Action::Open => Icon::Open,
+            Action::Save => Icon::Disk,
+            Action::SaveAs => Icon::Save,
+            Action::Copy => Icon::Copy,
+            Action::Exit => Icon::Exit,
+            Action::Fit => Icon::Fit,
+            Action::ZoomIn => Icon::Plus,
+            Action::ZoomOut => Icon::Minus,
+            Action::Zoom100 => Icon::Focus,
+            Action::Panel => Icon::Sliders,
+            Action::Fullscreen => Icon::Max,
+            Action::Slideshow => Icon::Play,
+            Action::CheckUpdates => Icon::Refresh,
+            Action::RotateL => Icon::RotateL,
+            Action::RotateR => Icon::RotateR,
+            Action::FlipH => Icon::FlipH,
+            Action::FlipV => Icon::FlipV,
+            Action::Crop => Icon::Crop,
+            Action::Compare => Icon::Focus,
+            Action::Sharpen => Icon::Detail,
+            Action::Redo => Icon::Redo,
+            Action::Undo => Icon::Undo,
+            _ => Icon::Settings,
         };
-        let text=Self::menu_label(action);
-        let (label,key)=text.split_once("  (").unwrap_or((text,""));
-        let response=desktop::item(ui,icon,label,222.,false,false);
-        ui.painter().text(response.rect.right_center()-Vec2::new(9.,0.),Align2::RIGHT_CENTER,key.trim_end_matches(')'),egui::FontId::proportional(12.),ui.visuals().weak_text_color());
-        if response.clicked() {
-            self.do_action(ctx, action);
-            ui.close();
-        }
+        let text = Self::menu_label(action);
+        let (label, key) = text.split_once("  (").unwrap_or((text, ""));
+        let key = self.prefs.binding(action).unwrap_or(key);
+        let available = match action {
+            Action::Preferences
+            | Action::Open
+            | Action::Exit
+            | Action::Panel
+            | Action::Fullscreen
+            | Action::CheckUpdates => true,
+            Action::Undo => {
+                !self.adjust.is_neutral()
+                    || self
+                        .edits
+                        .get(&self.key())
+                        .is_some_and(|ops| !ops.is_empty())
+            }
+            Action::Redo => {
+                self.adjust.is_neutral()
+                    && self
+                        .redo
+                        .get(&self.key())
+                        .is_some_and(|ops| !ops.is_empty())
+            }
+            _ => !self.docs.is_empty(),
+        };
+        ui.add_enabled_ui(available, |ui| {
+            let response = desktop::item(ui, icon, label, 222., false, false);
+            ui.painter().text(
+                response.rect.right_center() - Vec2::new(9., 0.),
+                Align2::RIGHT_CENTER,
+                key.trim_end_matches(')'),
+                egui::FontId::proportional(12.),
+                ui.visuals().weak_text_color(),
+            );
+            if response.clicked() {
+                self.do_action(ctx, action);
+                ui.close();
+            }
+        });
     }
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         Self::menu_button(ui, "File", |ui| {
             self.menu_action(ui, &ctx, Action::Open);
-            if desktop::item(ui,icons::Icon::AddFolder,"Open folder…",222.,false,false).clicked(){ui.close();self.choose_folder();}
+            if desktop::item(
+                ui,
+                icons::Icon::AddFolder,
+                "Open folder…",
+                222.,
+                false,
+                false,
+            )
+            .clicked()
+            {
+                ui.close();
+                self.choose_folder();
+            }
+            if desktop::item(ui, icons::Icon::Book, "Open comic…", 222., false, false).clicked() {
+                let n = self.docs.len();
+                self.open_dialog();
+                if self.docs.len() > n {
+                    self.desktop.reader = true;
+                }
+                ui.close();
+            }
+            style::submenu(ui, "Recently viewed", icons::Icon::Images, |ui| {
+                if self.desktop.recent.is_empty() {
+                    ui.weak("No recent images");
+                }
+                for (d, p) in self
+                    .desktop
+                    .recent
+                    .iter()
+                    .copied()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                {
+                    if desktop::item(
+                        ui,
+                        icons::Icon::Image,
+                        &if self.docs[d].pages.len() > 1 {
+                            format!(
+                                "{} · {}",
+                                truncate_file_name(&self.docs[d].label, 24),
+                                p + 1
+                            )
+                        } else {
+                            truncate_file_name(&self.docs[d].label, 23)
+                        },
+                        222.,
+                        false,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.goto(d, p);
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
             self.menu_action(ui, &ctx, Action::Save);
             self.menu_action(ui, &ctx, Action::SaveAs);
             ui.separator();
-            ui.menu_button("Files & startup", |ui| self.settings_files(ui));
+            if let Some(d) = self.doc() {
+                let path = d.path.clone();
+                if desktop::item(ui, icons::Icon::Copy, "Copy file path", 222., false, false)
+                    .clicked()
+                {
+                    ctx.copy_text(path.display().to_string());
+                    ui.close();
+                }
+                if desktop::item(ui, icons::Icon::Open, "Show in folder", 222., false, false)
+                    .clicked()
+                {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::process::Command::new(if cfg!(windows) {
+                            "explorer.exe"
+                        } else {
+                            "xdg-open"
+                        })
+                        .arg(parent)
+                        .spawn();
+                    }
+                    ui.close();
+                }
+            }
             ui.separator();
             self.menu_action(ui, &ctx, Action::Exit);
         });
@@ -1990,9 +2177,40 @@ impl Lumo {
             self.menu_action(ui, &ctx, Action::Fullscreen);
             self.menu_action(ui, &ctx, Action::Slideshow);
             ui.separator();
-            ui.menu_button("Appearance", |ui| self.settings_look(ui));
-            ui.menu_button("Window & fullscreen", |ui| self.settings_window(ui));
-            ui.menu_button("Slideshow timing", |ui| self.settings_slideshow(ui));
+            style::submenu(ui, "Panels", icons::Icon::Left, |ui| {
+                style::option(
+                    ui,
+                    &mut self.desktop.library,
+                    "Library",
+                    icons::Icon::Monitor,
+                );
+                style::option(
+                    ui,
+                    &mut self.desktop.strip,
+                    "Filmstrip",
+                    icons::Icon::Monitor,
+                );
+                style::option(
+                    ui,
+                    &mut self.panel_open,
+                    "Adjustments",
+                    icons::Icon::Monitor,
+                );
+                style::option(
+                    ui,
+                    &mut self.prefs.status_visible,
+                    "Status bar",
+                    icons::Icon::Monitor,
+                );
+            });
+            if desktop::item(ui, icons::Icon::Monitor, "Hide panels", 222., false, false).clicked()
+            {
+                self.desktop.library = false;
+                self.panel_open = false;
+                self.desktop.strip = false;
+                ui.close();
+            }
+            self.preference_link(ui, 2, "Viewer preferences…");
         });
     }
 
@@ -2002,13 +2220,53 @@ impl Lumo {
             self.menu_action(ui, &ctx, Action::Undo);
             self.menu_action(ui, &ctx, Action::Redo);
             ui.separator();
+            self.menu_action(ui, &ctx, Action::Copy);
+            if !self.docs.is_empty() {
+                style::submenu(ui, "Edit history", icons::Icon::Undo, |ui| {
+                    let ops = self.effective_ops(self.key());
+                    if ops.is_empty() {
+                        ui.weak("No edits yet");
+                    }
+                    for (i, op) in ops.iter().enumerate() {
+                        ui.label(format!("{}. {op:?}", i + 1));
+                    }
+                    if desktop::item(
+                        ui,
+                        icons::Icon::Undo,
+                        "Undo all changes",
+                        222.,
+                        false,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        for _ in 0..ops.len() {
+                            self.undo();
+                        }
+                        ui.close();
+                    }
+                });
+            }
+            self.menu_action(ui, &ctx, Action::Preferences);
+        });
+    }
+    fn menu_image(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        Self::menu_button(ui, "Image", |ui| {
             self.menu_action(ui, &ctx, Action::RotateL);
             self.menu_action(ui, &ctx, Action::RotateR);
             self.menu_action(ui, &ctx, Action::FlipH);
             self.menu_action(ui, &ctx, Action::FlipV);
             self.menu_action(ui, &ctx, Action::Crop);
+            if desktop::item(ui, icons::Icon::Width, "Resize…", 222., false, false).clicked() {
+                self.reveal_section("Resize");
+                ui.close();
+            }
             ui.separator();
-            self.menu_action(ui, &ctx, Action::Copy);
+            if let Some((w, h)) = self.cache.get(&self.key()).and_then(|e| e.dims) {
+                ui.weak(format!("{w} × {h} px"));
+            }
+            self.preference_link(ui, 3, "Editor preferences…");
         });
     }
 
@@ -2018,47 +2276,74 @@ impl Lumo {
             self.menu_action(ui, &ctx, Action::Panel);
             ui.separator();
 
+            for section in ["Histogram", "Presets", "Light", "Color"] {
+                if desktop::item(ui, icons::Icon::Sliders, section, 222., false, false).clicked() {
+                    self.reveal_section(section);
+                    ui.close();
+                }
+            }
             self.menu_action(ui, &ctx, Action::Sharpen);
+            self.menu_action(ui, &ctx, Action::Compare);
+            if desktop::item(
+                ui,
+                icons::Icon::Refresh,
+                "Reset adjustments",
+                222.,
+                false,
+                false,
+            )
+            .clicked()
+            {
+                self.adjust = Adjust::default();
+                self.invalidate_edit(self.key());
+                ui.close();
+            }
         });
     }
 
+    fn preference_link(&mut self, ui: &mut egui::Ui, index: usize, label: &str) {
+        if desktop::item(ui, icons::Icon::Settings, label, 222., false, false).clicked() {
+            self.show_prefs(index);
+            ui.close();
+        }
+    }
     fn menu_tools(&mut self, ui: &mut egui::Ui) {
         Self::menu_button(ui, "Tools", |ui| {
-            ui.menu_button("Reading", |ui| self.settings_reading(ui));
-            ui.menu_button("Memory & cache", |ui| self.settings_memory(ui));
+            self.menu_action(ui, &ui.ctx().clone(), Action::Compare);
+            self.preference_link(ui, 7, "Performance…");
+            self.preference_link(ui, 9, "System integration…");
         });
     }
-
     fn menu_about(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        Self::menu_button(ui, "About", |ui| {
-            ui.set_min_width(300.0);
-            ui.label(egui::RichText::new("lumo").strong().size(16.0));
-            ui.label(
-                egui::RichText::new(format!(
-                    "v{} — image viewer & comic reader",
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .weak()
-                .size(12.0),
+        Self::menu_button(ui, "Help", |ui| {
+            self.preference_link(ui, 8, "Keyboard shortcuts");
+            self.preference_link(ui, 10, "Update preferences…");
+            style::link(
+                ui,
+                "Report a bug",
+                "https://github.com/alphaq0099/lumo/issues/new",
+                icons::Icon::Link,
             );
-            ui.label(
-                egui::RichText::new("MIT License · Copyright (c) 2026 alphaq0099")
-                    .weak()
-                    .size(11.0),
+            style::link(
+                ui,
+                "GitHub repository",
+                "https://github.com/alphaq0099/lumo",
+                icons::Icon::Link,
             );
             ui.separator();
-            let ac = ui.checkbox(
-                &mut self.update_auto,
-                "Check for updates at launch",
+
+            ui.label(
+                egui::RichText::new(concat!("lumo   ", env!("CARGO_PKG_VERSION")))
+                    .strong()
+                    .size(15.0),
             );
-            if ac.changed() {
-                self.save_settings();
-            }
-            ac.on_hover_text(
-                "Quietly asks GitHub whether a newer lumo release exists.\n\
-                 Nothing is downloaded without your click.",
+            ui.label(
+                egui::RichText::new("MIT · © 2026 alphaq0099")
+                    .weak()
+                    .size(11.),
             );
+            ui.separator();
             match self.update_state.clone() {
                 UpdateState::Idle => self.menu_action(ui, &ctx, Action::CheckUpdates),
                 UpdateState::Checking => {
@@ -2069,7 +2354,9 @@ impl Lumo {
                 }
                 UpdateState::Latest => {
                     ui.label("You have the latest version ✓");
-                    if ui.button("Check again").clicked() {
+                    if desktop::item(ui, icons::Icon::Refresh, "Check again", 222., false, false)
+                        .clicked()
+                    {
                         self.start_update_check(ui.ctx());
                     }
                 }
@@ -2079,7 +2366,16 @@ impl Lumo {
                             "Update {version} is available (no {} build — install it manually).",
                             crate::update::asset_name()
                         ));
-                        if ui.button("Open the releases page").clicked() {
+                        if desktop::item(
+                            ui,
+                            icons::Icon::Open,
+                            "Open the releases page",
+                            222.,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
                             crate::update::open_releases_page();
                             ui.close();
                         }
@@ -2089,9 +2385,15 @@ impl Lumo {
                             version,
                             size as f32 / 1024.0 / 1024.0
                         ));
-                        if ui
-                            .button(format!("Download & install {version}"))
-                            .clicked()
+                        if desktop::item(
+                            ui,
+                            icons::Icon::Save,
+                            &format!("Download & install {version}"),
+                            222.,
+                            false,
+                            false,
+                        )
+                        .clicked()
                         {
                             self.start_update_download(ui.ctx(), url, size);
                         }
@@ -2110,12 +2412,8 @@ impl Lumo {
                     } else {
                         0.0
                     };
-                    ui.add(
-                        egui::ProgressBar::new(frac.clamp(0.0, 1.0)).show_percentage(),
-                    );
-                    ui.label(
-                        egui::RichText::new("Downloading update…").weak().size(11.0),
-                    );
+                    ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).show_percentage());
+                    ui.label(egui::RichText::new("Downloading update…").weak().size(11.0));
                 }
                 UpdateState::Ready => {
                     ui.label("Update installed ✓");
@@ -2124,347 +2422,37 @@ impl Lumo {
                             .weak()
                             .size(11.0),
                     );
-                    if ui.button("Restart now").clicked() {
+                    if desktop::item(ui, icons::Icon::Refresh, "Restart now", 222., false, false)
+                        .clicked()
+                    {
                         self.restart_into_update(ui.ctx());
                         ui.close();
                     }
                 }
                 UpdateState::Failed(e) => {
-                    ui.colored_label(
-                        egui::Color32::LIGHT_RED,
-                        format!("Update failed: {e}"),
-                    );
-                    if ui.button("Try again").clicked() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Update failed: {e}"));
+                    if desktop::item(ui, icons::Icon::Refresh, "Try again", 222., false, false)
+                        .clicked()
+                    {
                         self.update_state = UpdateState::Idle;
                     }
                 }
             }
             ui.separator();
-            if ui.button("Open releases page").clicked() {
+            if desktop::item(
+                ui,
+                icons::Icon::Open,
+                "Open releases page",
+                222.,
+                false,
+                false,
+            )
+            .clicked()
+            {
                 crate::update::open_releases_page();
                 ui.close();
             }
         });
-    }
-
-    // ------------------------------------------------------- settings menus
-
-    fn settings_reading(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(240.0);
-        let wp = ui.checkbox(&mut self.wheel_pages, "Mouse wheel turns pages");
-        if wp.changed() {
-            self.save_settings();
-        }
-        wp.on_hover_text(
-            "On: the wheel flips to the next/previous page (one notch =\n\
-             one page) and Ctrl+wheel zooms.\n\
-             Off: the wheel zooms.",
-        );
-        ui.label(egui::RichText::new("Wheel zoom per notch").weak().size(12.0));
-        let zr = ui
-            .add(
-                egui::DragValue::new(&mut self.wheel_zoom_pct)
-                    .speed(0.5)
-                    .range(1.0..=80.0)
-                    .suffix("%"),
-            )
-            .on_hover_text(
-                "How much one scroll-wheel notch zooms in/out.\n\
-                 Drag sideways to change.",
-            );
-        if zr.changed() {
-            self.save_settings();
-        }
-        let rz = ui.checkbox(&mut self.remember_zoom, "Remember zoom between pages");
-        if rz.changed() {
-            self.save_settings();
-        }
-        rz.on_hover_text(
-            "On: flipping pages keeps your zoom level and pan position.\n\
-             Off: every page opens fitted to the window.",
-        );
-        ui.label(egui::RichText::new("Fit mode").weak().size(12.0));
-        let mut fm = self.fit_mode.clamp(0, 2);
-        let f0 = ui.radio_value(&mut fm, 0, "Whole image");
-        let f1 = ui.radio_value(&mut fm, 1, "Width");
-        let f2 = ui.radio_value(&mut fm, 2, "Height");
-        if fm != self.fit_mode {
-            self.fit_mode = fm;
-            self.save_settings();
-        }
-        let _ = (f0, f1, f2);
-        ui.label(
-            egui::RichText::new("Fit width / height suits tall comic pages.")
-                .weak()
-                .size(11.0),
-        );
-        ui.horizontal(|ui| {
-            ui.label("Auto-scroll speed");
-            let aspd = ui
-                .add(
-                    egui::DragValue::new(&mut self.autoscroll_speed)
-                        .speed(0.05)
-                        .range(0.05..=3.0)
-                        .suffix(" ×/s"),
-                )
-                .on_hover_text(
-                    "Speed of the steady scroll when you HOLD ↓ or ↑\n\
-                     (works when the page is taller than the window,\n\
-                     e.g. fit-width). Value is in view-heights per second.",
-                );
-            if aspd.changed() {
-                self.save_settings();
-            }
-        });
-    }
-
-    fn settings_memory(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(240.0);
-        let lm = ui.checkbox(&mut self.low_memory, "Low memory mode");
-        if lm.changed() {
-            self.prefetch_blocked.clear();
-            self.save_settings();
-        }
-        lm.on_hover_text(
-            "Keep only the page you are on and its immediate\n\
-             neighbours decoded. Everything else is dropped as you\n\
-             leave it, so memory stays flat no matter how long the\n\
-             queue is. Flipping back far re-decodes (a brief spinner).",
-        );
-        ui.horizontal(|ui| {
-            ui.label("RAM cache");
-            let cm = ui
-                .add(
-                    egui::DragValue::new(&mut self.cache_mb)
-                        .speed(8.0)
-                        .range(32.0..=2048.0)
-                        .suffix(" MB"),
-                )
-                .on_hover_text(
-                    "How many decoded pages to keep around. Lower = less\n\
-                     RAM, more re-decoding when you flip back.",
-                );
-            if cm.changed() {
-                self.prefetch_blocked.clear();
-                self.save_settings();
-            }
-        });
-    }
-
-    fn settings_look(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(230.0);
-        let th = ui.checkbox(&mut self.theme_light, "Light theme");
-        if th.changed() {
-            self.save_settings();
-            ui.ctx().set_theme(if self.theme_light {
-                egui::ThemePreference::Light
-            } else {
-                egui::ThemePreference::Dark
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.label("View background");
-            let mut col = Self::bg_color(self.view_bg);
-            let ce = ui.color_edit_button_srgba(&mut col);
-            if ce.changed() {
-                self.view_bg =
-                    ((col.r() as u32) << 16) | ((col.g() as u32) << 8) | (col.b() as u32);
-                self.save_settings();
-            }
-            ce.on_hover_text("The area around the image (page gaps and borders).");
-        });
-        let sm = ui.checkbox(&mut self.smooth_scale, "Smooth (antialiased) scaling");
-        if sm.changed() {
-            self.save_settings();
-        }
-        sm.on_hover_text(
-            "On: soft, smooth rendering.\n\
-             Off: pixelated 1:1 pixels — crisp for manga text at high zoom.",
-        );
-        ui.label(egui::RichText::new("Zoom overlay size").weak().size(12.0));
-        let zs = ui
-            .add(
-                egui::DragValue::new(&mut self.zoom_overlay_size)
-                    .speed(2.0)
-                    .range(30.0..=150.0)
-                    .suffix("%"),
-            )
-            .on_hover_text(
-                "Size of the big zoom-percentage number that appears\n\
-                 at the bottom of the image while you zoom.\n\
-                 Drag sideways to change.",
-            );
-        if zs.changed() {
-            self.save_settings();
-            self.zoom_flash = Some(Instant::now());
-        }
-    }
-
-    fn settings_window(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(280.0);
-        let rw = ui.checkbox(
-            &mut self.remember_win,
-            "Remember window size and position",
-        );
-        if rw.changed() {
-            self.save_settings();
-        }
-        rw.on_hover_text("Saved when you close lumo; restored on the next launch.");
-        let sf = ui.checkbox(&mut self.start_fs, "Start in fullscreen");
-        if sf.changed() {
-            self.save_settings();
-        }
-        sf.on_hover_text("lumo opens in fullscreen next launch.");
-        ui.separator();
-        ui.label(egui::RichText::new("Fullscreen").weak().size(11.0));
-        ui.horizontal(|ui| {
-            ui.label("Hide bars after");
-            let hs = ui
-                .add(
-                    egui::DragValue::new(&mut self.chrome_hide_secs)
-                        .speed(0.1)
-                        .range(0.0..=10.0)
-                        .suffix(" s"),
-                )
-                .on_hover_text(
-                    "How long the menu/icon bars stay visible in\n\
-                     fullscreen after the mouse last moved.\n\
-                     0 = hide immediately (the slide-out animation\n\
-                     still plays).",
-                );
-            if hs.changed() {
-                self.save_settings();
-            }
-        });
-        let fm = ui.checkbox(
-            &mut self.fs_mask,
-            "Clean switch (hide window during the change)",
-        );
-        if fm.changed() {
-            self.save_settings();
-        }
-        fm.on_hover_text(
-            "Windows shows ghosting or a black flash while it resizes\n\
-             the window for fullscreen. With this on, lumo hides the\n\
-             window for the moment the switch takes, so the change\n\
-             looks like a clean blink. Uncheck if the keyboard seems\n\
-             unresponsive after a switch (clicking fixes focus).",
-        );
-        let df = ui.checkbox(
-            &mut self.dbl_fs,
-            "Double-click toggles fullscreen",
-        );
-        if df.changed() {
-            self.save_settings();
-        }
-        df.on_hover_text(
-            "On: double-clicking the image enters or leaves fullscreen.\n\
-             Off: double-clicking switches between fit and 100%.\n\
-             (Keys 0 / 1 still switch fit and 100% either way.)",
-        );
-        ui.horizontal(|ui| {
-            ui.label("Hide mouse cursor after");
-            let hc = ui
-                .add(
-                    egui::DragValue::new(&mut self.hide_cursor_secs)
-                        .speed(0.1)
-                        .range(0.0..=10.0)
-                        .suffix(" s"),
-                )
-                .on_hover_text(
-                    "Fullscreen only: fade the mouse pointer away after\n\
-                     this many seconds without moving. 0 = keep visible.\n\
-                     Moving the mouse brings it (and the bars) back.",
-                );
-            if hc.changed() {
-                self.save_settings();
-            }
-        });
-    }
-
-    fn settings_slideshow(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(240.0);
-        ui.horizontal(|ui| {
-            ui.label("Advance every");
-            let ss = ui
-                .add(
-                    egui::DragValue::new(&mut self.slide_secs)
-                        .speed(0.5)
-                        .range(0.5..=120.0)
-                        .suffix(" s"),
-                )
-                .on_hover_text(
-                    "Time each page stays on screen in the slideshow.\n\
-                     Start/stop with S or the View menu.",
-                );
-            if ss.changed() {
-                self.save_settings();
-            }
-        });
-        let sl = ui.checkbox(&mut self.slide_loop, "Loop back to the start");
-        if sl.changed() {
-            self.save_settings();
-        }
-        sl.on_hover_text(
-            "On: the slideshow restarts from the first page after the\n\
-             last. Off: it stops at the end.",
-        );
-        ui.label(
-            egui::RichText::new("S starts/stops · Esc stops")
-                .weak()
-                .size(11.0),
-        );
-    }
-
-    fn settings_files(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(250.0);
-        let rl = ui.checkbox(&mut self.reopen_last, "Reopen last files at launch");
-        if rl.changed() {
-            self.save_settings();
-            if !self.reopen_last {
-                Self::clear_last_session();
-            }
-        }
-        rl.on_hover_text(
-            "Off by default. When on and lumo is started without files,\n\
-             it reopens what you had open when you last closed it.",
-        );
-        ui.horizontal(|ui| {
-            ui.label("JPEG save quality");
-            let jq = ui
-                .add(
-                    egui::DragValue::new(&mut self.jpeg_q)
-                        .speed(1.0)
-                        .range(1.0..=100.0),
-                )
-                .on_hover_text(
-                    "Quality used when saving .jpg/.jpeg files\n\
-                     (Save / Save As). 92 is a good default.",
-                );
-            if jq.changed() {
-                self.save_settings();
-            }
-        });
-        ui.label(egui::RichText::new("Sort opened files").weak().size(12.0));
-        let mut so = self.sort_mode.clamp(0, 4);
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut so, 0, "Selection order");
-            ui.radio_value(&mut so, 1, "Name A→Z");
-            ui.radio_value(&mut so, 2, "Name Z→A");
-            ui.radio_value(&mut so, 3, "Newest");
-            ui.radio_value(&mut so, 4, "Oldest");
-        });
-        if so != self.sort_mode {
-            self.sort_mode = so;
-            self.save_settings();
-        }
-        ui.label(
-            egui::RichText::new(
-                "Applies to files opened after the change; name sorting is natural (img2 before img10).",
-            )
-            .weak()
-            .size(11.0),
-        );
     }
 
     /// One 26-px vector-icon button in the slim actions row. Borrows `self`
@@ -2483,7 +2471,11 @@ impl Lumo {
         action: Action,
         selected: bool,
     ) {
-        if desktop::tool(ui,icon,tip,selected,30.){
+        let custom = self
+            .prefs
+            .binding(action)
+            .map(|key| format!("{} ({key})", tip.split(" (").next().unwrap_or(tip)));
+        if desktop::tool(ui, icon, custom.as_deref().unwrap_or(tip), selected, 30.) {
             self.do_action(ui.ctx(), action);
         }
     }
@@ -2491,6 +2483,7 @@ impl Lumo {
     /// Menu item label: action name + its keyboard shortcut.
     fn menu_label(action: Action) -> &'static str {
         match action {
+            Action::Preferences => "Preferences…",
             Action::Open => "Open…  (Ctrl+O)",
             Action::Save => "Save  (Ctrl+S)",
             Action::SaveAs => "Save As…  (Ctrl+Shift+S)",
@@ -2544,21 +2537,39 @@ impl Lumo {
     }
 
     fn status_body(&mut self, ui: &mut egui::Ui) {
-        if self.desktop.reader {self.progress(ui);return;}
+        if self.desktop.reader {
+            self.progress(ui);
+            return;
+        }
         {
             ui.horizontal(|ui| {
-                let mut detail=String::from("Ready");
-                if let Some(d)=self.doc(){
-                    let pos=if self.pages()>1 {format!("Page {} of {}",self.cur_page+1,self.pages())}
-                        else{format!("Image {} of {}",self.cur_doc+1,self.docs.len())};
-                    let dims=self.cache.get(&self.key()).and_then(|e|e.dims).map(|(w,h)|format!("    ·    {w} × {h} px")).unwrap_or_default();
-                    detail=format!("{pos}{dims}");
-                    if ui.available_width()>660. {
-                        if let Some(ext)=d.path.extension().and_then(|x|x.to_str()) {detail.push_str(&format!("    ·    {}",truncate_file_name(ext,8).to_uppercase()));}
+                let mut detail = String::from("Ready");
+                if let Some(d) = self.doc() {
+                    let pos = if self.pages() > 1 {
+                        format!("Page {} of {}", self.cur_page + 1, self.pages())
+                    } else {
+                        format!("Image {} of {}", self.cur_doc + 1, self.docs.len())
+                    };
+                    let dims = self
+                        .cache
+                        .get(&self.key())
+                        .and_then(|e| e.dims)
+                        .map(|(w, h)| format!("    ·    {w} × {h} px"))
+                        .unwrap_or_default();
+                    detail = format!("{pos}{dims}");
+                    if ui.available_width() > 660. {
+                        if let Some(ext) = d.path.extension().and_then(|x| x.to_str()) {
+                            detail.push_str(&format!(
+                                "    ·    {}",
+                                truncate_file_name(ext, 8).to_uppercase()
+                            ));
+                        }
                     }
                 }
-                let status=ui.label(egui::RichText::new(detail).size(12.).weak());
-                if let Some(d)=self.doc(){status.on_hover_text(d.path.display().to_string());}
+                let status = ui.label(egui::RichText::new(detail).size(12.).weak());
+                if let Some(d) = self.doc() {
+                    status.on_hover_text(d.path.display().to_string());
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Updater chip: the whole update flow is one click away,
                     // no need to open the gear menu.
@@ -2567,7 +2578,9 @@ impl Lumo {
                             if url.is_empty() {
                                 if ui
                                     .button(format!("⬆ Update {version}"))
-                                    .on_hover_text("No build for this platform — opens the releases page")
+                                    .on_hover_text(
+                                        "No build for this platform — opens the releases page",
+                                    )
                                     .clicked()
                                 {
                                     crate::update::open_releases_page();
@@ -2639,11 +2652,13 @@ impl Lumo {
                         String::new()
                     };
                     ui.label(
-                        egui::RichText::new(format!("{zoom_label}{edits_suffix}")).weak().size(12.),
+                        egui::RichText::new(format!("{zoom_label}{edits_suffix}"))
+                            .weak()
+                            .size(12.),
                     )
                     .on_hover_text(format!(
                         "current zoom · each wheel notch steps {:.0}%",
-                        self.wheel_zoom_pct.clamp(1.0, 80.0).round()
+                        self.prefs.wheel_zoom_pct.clamp(1.0, 80.0).round()
                     ));
                 });
             });
@@ -2665,8 +2680,14 @@ impl Lumo {
     // ------------------------------------------------------- image view
 
     fn view_ui(&mut self, ui: &mut egui::Ui) {
-        if self.docs.is_empty() {self.welcome(ui);return;}
-        if self.desktop.reader && self.pages()>0 {self.read_pages(ui);return;}
+        if self.docs.is_empty() {
+            self.welcome(ui);
+            return;
+        }
+        if self.desktop.reader && self.pages() > 0 {
+            self.read_pages(ui);
+            return;
+        }
         let avail = ui.available_rect_before_wrap();
         // A viewport resize (entering/leaving fullscreen, dragging an edge) can
         // leave one or more frames painted with the old geometry — stretched or
@@ -2683,14 +2704,28 @@ impl Lumo {
         let ctx = ui.ctx().clone();
 
         // View background (configurable; also carries the theme).
-        ui.painter().rect_filled(avail, 0.0, Self::bg_color(self.view_bg));
+        ui.painter().rect_filled(
+            avail,
+            0.0,
+            Self::bg_color(self.prefs.view_bg)
+                .lerp_to_gamma(Self::bg_color(self.prefs.light_view_bg), self.light_mix()),
+        );
 
         let prepared = self.prepare(&ctx);
         if self.desktop.compare {
-            let badge=Rect::from_min_size(avail.min+Vec2::splat(12.),Vec2::new(83.,28.));
-            let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::unique("original-badge")));
-            painter.rect_filled(badge,6.,Color32::from_black_alpha(195));
-            painter.text(badge.center(),Align2::CENTER_CENTER,"Original",egui::FontId::proportional(13.),Color32::WHITE);
+            let badge = Rect::from_min_size(avail.min + Vec2::splat(12.), Vec2::new(83., 28.));
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("original-badge"),
+            ));
+            painter.rect_filled(badge, 6., Color32::from_black_alpha(195));
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                "Original",
+                egui::FontId::proportional(13.),
+                Color32::WHITE,
+            );
         }
         let mut repainted_hints = false;
         let _ = &mut repainted_hints;
@@ -2742,8 +2777,7 @@ impl Lumo {
                 let origin = avail.min + pan;
                 let rect = Rect::from_min_size(origin, size);
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                ui.painter()
-                    .image(texture.id(), rect, uv, Color32::WHITE);
+                ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
 
                 // ---- wheel zoom (raw events, proportional & consistent).
                 // Gate on the pointer being over the image rect, NOT on
@@ -2759,20 +2793,23 @@ impl Lumo {
                     ctx.layer_id_at(p)
                         .is_some_and(|l| l != egui::LayerId::background())
                 }) || ctx.any_popup_open();
-                if over_img && !over_overlay {
+                if !self.dialog.open && over_img && !over_overlay {
                     // Sum the raw wheel events of this frame, normalized to lines.
                     // (egui's smooth_scroll_delta keeps decaying for several
                     // frames after the wheel stops, which made zoom erratic.)
                     let wheel_lines = ctx.input(|i| {
-                        i.raw.events.iter().filter_map(|e| match e {
-                            egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
-                                egui::MouseWheelUnit::Line => delta.y,
-                                egui::MouseWheelUnit::Point => delta.y / 16.0,
-                                egui::MouseWheelUnit::Page => delta.y * 16.0,
-                            }),
-                            _ => None,
-                        })
-                        .sum::<f32>()
+                        i.raw
+                            .events
+                            .iter()
+                            .filter_map(|e| match e {
+                                egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                                    egui::MouseWheelUnit::Line => delta.y,
+                                    egui::MouseWheelUnit::Point => delta.y / 16.0,
+                                    egui::MouseWheelUnit::Page => delta.y * 16.0,
+                                }),
+                                _ => None,
+                            })
+                            .sum::<f32>()
                     });
                     // Wheel = page turning (setting); Ctrl+wheel still zooms.
                     // A "burst" = the frames while wheel events keep coming;
@@ -2781,13 +2818,16 @@ impl Lumo {
                     // the OS sends 1 or 2 raw events per notch). A long
                     // touchpad gesture flips at most every ~8 lines.
                     let ctrl = ctx.input(|i| i.modifiers.ctrl);
-                    if self.wheel_pages && !ctrl && !self.crop_mode {
+                    if self.prefs.wheel_pages && !ctrl && !self.crop_mode {
                         if wheel_lines.abs() > 0.01 {
                             self.wheel_page_acc += wheel_lines;
                             if self.wheel_page_acc.abs() >= 8.0 {
                                 let next = self.wheel_page_acc < 0.0;
                                 self.wheel_page_acc = 0.0;
-                                self.do_action(&ctx, if next { Action::Next } else { Action::Prev });
+                                self.do_action(
+                                    &ctx,
+                                    if next { Action::Next } else { Action::Prev },
+                                );
                             }
                         } else if self.wheel_page_acc != 0.0 {
                             let next = self.wheel_page_acc < 0.0;
@@ -2802,13 +2842,13 @@ impl Lumo {
                 }
 
                 // ---- hold ↓/↑ to scroll steadily (autoscroll)
-                if self.autoscroll_speed > 0.01 && !self.crop_mode {
+                if self.prefs.autoscroll_speed > 0.01 && !self.crop_mode {
                     let down = ctx.input(|i| i.key_down(Key::ArrowDown));
                     let up = ctx.input(|i| i.key_down(Key::ArrowUp));
                     if down || up {
                         let dir: f32 = if down { 1.0 } else { -1.0 };
                         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
-                        let v = self.autoscroll_speed.clamp(0.05, 5.0) * avail.size().y * dt;
+                        let v = self.prefs.autoscroll_speed.clamp(0.05, 5.0) * avail.size().y * dt;
                         // In Fit mode the painted pan is zero by definition —
                         // materialize the current fit scale so panning applies.
                         if self.zoom == Zoom::Fit {
@@ -2828,7 +2868,7 @@ impl Lumo {
 
                 // ---- double click: fullscreen toggle (setting), else fit ↔ 100%
                 if !self.crop_mode && resp.double_clicked() {
-                    if self.dbl_fs {
+                    if self.prefs.dbl_fs {
                         self.do_action(&ctx, Action::Fullscreen);
                     } else if self.zoom == Zoom::Scale(1.0) {
                         self.reset_view();
@@ -2841,7 +2881,9 @@ impl Lumo {
                 //      when there is a previous/next page and the cursor
                 //      is near that end)
                 if !self.crop_mode {
-                    self.edge_arrows(ui, &ctx, avail);
+                    if self.prefs.edges {
+                        self.edge_arrows(ui, &ctx, avail);
+                    }
                 }
 
                 // ---- overlay scrollbars when the image overflows
@@ -2861,18 +2903,20 @@ impl Lumo {
                 //      low opacity, gone after a moment so it never gets in
                 //      the way.
                 if !self.crop_mode {
-                    if matches!(self.zoom, Zoom::Fit) { self.zoom_flash=None; }
+                    if !self.prefs.zoom_indicator || matches!(self.zoom, Zoom::Fit) {
+                        self.zoom_flash = None;
+                    }
                     if let Some(t) = self.zoom_flash {
-                        const HOLD: f32 = 0.85;
+                        let hold = self.prefs.indicator_time;
                         const FADE: f32 = 0.55;
                         let el = t.elapsed().as_secs_f32();
-                        if el >= HOLD + FADE {
+                        if el >= hold + FADE {
                             self.zoom_flash = None;
                         } else {
-                            let vis = if el < HOLD {
+                            let vis = if el < hold {
                                 1.0
                             } else {
-                                1.0 - (el - HOLD) / FADE
+                                1.0 - (el - hold) / FADE
                             };
                             let text = match self.zoom {
                                 Zoom::Fit => "fit".to_string(),
@@ -2881,21 +2925,16 @@ impl Lumo {
                                 }
                             };
                             let size = ((avail.height() * 0.10).clamp(22.0, 100.0)
-                                * (self.zoom_overlay_size.clamp(30.0, 150.0) / 100.0))
+                                * (self.prefs.zoom_overlay_size.clamp(30.0, 150.0) / 100.0))
                                 .clamp(14.0, 160.0);
-                            let alpha =
-                                (vis.clamp(0.0, 1.0) * 0.40 * 255.0) as u8;
-                            let color = if self.theme_light {
+                            let alpha = (vis.clamp(0.0, 1.0) * 0.40 * 255.0) as u8;
+                            let color = if !ui.visuals().dark_mode {
                                 Color32::from_black_alpha(alpha)
                             } else {
                                 Color32::from_white_alpha(alpha)
                             };
-                            let pos =
-                                Pos2::new(avail.center().x, avail.max.y - 16.0);
-                            let font = egui::FontId::new(
-                                size,
-                                egui::FontFamily::Proportional,
-                            );
+                            let pos = Pos2::new(avail.center().x, avail.max.y - 16.0);
+                            let font = egui::FontId::new(size, egui::FontFamily::Proportional);
                             let painter = ui.painter();
                             // egui's default font has no bold face: fake the
                             // weight by drawing the glyphs with a small offset.
@@ -2919,16 +2958,14 @@ impl Lumo {
                             // all; only wake up when the fade starts, and
                             // step the fade at 30 fps instead of burning a
                             // 60 fps redraw on a static image.
-                            if el < HOLD {
-                                ctx.request_repaint_after(
-                                    std::time::Duration::from_secs_f32(
-                                        (HOLD - el).max(0.005),
-                                    ),
-                                );
+                            if el < hold {
+                                ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                                    (hold - el).max(0.005),
+                                ));
                             } else {
-                                ctx.request_repaint_after(
-                                    std::time::Duration::from_secs_f32(1.0 / 30.0),
-                                );
+                                ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                                    1.0 / 30.0,
+                                ));
                             }
                         }
                     }
@@ -2962,7 +2999,10 @@ impl Lumo {
         if v_show {
             let track = Rect::from_min_max(
                 Pos2::new(avail.max.x - 12.0, avail.min.y + 2.0),
-                Pos2::new(avail.max.x - 4.0, avail.max.y - if h_show { 12.0 } else { 2.0 }),
+                Pos2::new(
+                    avail.max.x - 4.0,
+                    avail.max.y - if h_show { 12.0 } else { 2.0 },
+                ),
             );
             let resp = ui.interact(track, egui::Id::unique("lumo-vscroll"), egui::Sense::drag());
             let frac = (vp.y / content.y).clamp(0.05, 1.0);
@@ -2973,11 +3013,30 @@ impl Lumo {
                 Pos2::new(track.min.x, track.min.y + t * (track.height() - thumb_len)),
                 Vec2::new(track.width(), thumb_len),
             );
-            if resp.hovered() || resp.dragged(){p.rect_filled(track, 4., Color32::from_black_alpha(55));}
-            let inset=if resp.hovered()||resp.dragged(){0.}else{1.5};
-            let thumb=thumb.shrink(inset);
-            p.rect_filled(thumb, 4., if resp.hovered()||resp.dragged(){hover_col}else{idle_col});
-            p.rect_stroke(thumb,4.,egui::Stroke::new(1.,Color32::from_black_alpha(85)),egui::StrokeKind::Outside);
+            if resp.hovered() || resp.dragged() {
+                p.rect_filled(track, 4., Color32::from_black_alpha(55));
+            }
+            let inset = if resp.hovered() || resp.dragged() {
+                0.
+            } else {
+                1.5
+            };
+            let thumb = thumb.shrink(inset);
+            p.rect_filled(
+                thumb,
+                4.,
+                if resp.hovered() || resp.dragged() {
+                    hover_col
+                } else {
+                    idle_col
+                },
+            );
+            p.rect_stroke(
+                thumb,
+                4.,
+                egui::Stroke::new(1., Color32::from_black_alpha(85)),
+                egui::StrokeKind::Outside,
+            );
             if resp.dragged() {
                 // Thumb down = view moves down = pan.y decreases (origin up).
                 self.pan.y -= resp.drag_delta().y * (content.y / vp.y);
@@ -2988,7 +3047,10 @@ impl Lumo {
         if h_show {
             let track = Rect::from_min_max(
                 Pos2::new(avail.min.x + 2.0, avail.max.y - 12.0),
-                Pos2::new(avail.max.x - if v_show { 12.0 } else { 4.0 }, avail.max.y - 4.0),
+                Pos2::new(
+                    avail.max.x - if v_show { 12.0 } else { 4.0 },
+                    avail.max.y - 4.0,
+                ),
             );
             let resp = ui.interact(track, egui::Id::unique("lumo-hscroll"), egui::Sense::drag());
             let frac = (vp.x / content.x).clamp(0.05, 1.0);
@@ -2999,11 +3061,30 @@ impl Lumo {
                 Pos2::new(track.min.x + t * (track.width() - thumb_len), track.min.y),
                 Vec2::new(thumb_len, track.height()),
             );
-            if resp.hovered() || resp.dragged(){p.rect_filled(track, 4., Color32::from_black_alpha(55));}
-            let inset=if resp.hovered()||resp.dragged(){0.}else{1.5};
-            let thumb=thumb.shrink(inset);
-            p.rect_filled(thumb, 4., if resp.hovered()||resp.dragged(){hover_col}else{idle_col});
-            p.rect_stroke(thumb,4.,egui::Stroke::new(1.,Color32::from_black_alpha(85)),egui::StrokeKind::Outside);
+            if resp.hovered() || resp.dragged() {
+                p.rect_filled(track, 4., Color32::from_black_alpha(55));
+            }
+            let inset = if resp.hovered() || resp.dragged() {
+                0.
+            } else {
+                1.5
+            };
+            let thumb = thumb.shrink(inset);
+            p.rect_filled(
+                thumb,
+                4.,
+                if resp.hovered() || resp.dragged() {
+                    hover_col
+                } else {
+                    idle_col
+                },
+            );
+            p.rect_stroke(
+                thumb,
+                4.,
+                egui::Stroke::new(1., Color32::from_black_alpha(85)),
+                egui::StrokeKind::Outside,
+            );
             if resp.dragged() {
                 self.pan.x -= resp.drag_delta().x * (content.x / vp.x);
                 self.zoom_anim = None;
@@ -3012,28 +3093,69 @@ impl Lumo {
     }
 
     fn edge_arrows(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, avail: Rect) {
-        let size=40.0_f32.min(avail.width()*0.28).min(avail.height());
-        if size<20. {return;}
-        let pointer=ctx.input(|i|i.pointer.hover_pos());
-        for (left,available,icon,action) in [
-            (true,self.selection_has_prev(),icons::Icon::Prev,Action::Prev),
-            (false,self.selection_has_next(),icons::Icon::Next,Action::Next),
+        let size = 40.0_f32.min(avail.width() * 0.28).min(avail.height());
+        if size < 20. {
+            return;
+        }
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        for (left, available, icon, action) in [
+            (
+                true,
+                self.selection_has_prev(),
+                icons::Icon::Prev,
+                Action::Prev,
+            ),
+            (
+                false,
+                self.selection_has_next(),
+                icons::Icon::Next,
+                Action::Next,
+            ),
         ] {
-            if !available {continue;}
-            let inset=18.+size/2.;
-            let center=Pos2::new(if left{avail.left()+inset}else{avail.right()-inset},avail.center().y);
-            let rect=Rect::from_center_size(center,Vec2::splat(size));
-            let id=ui.scope_id().with(("edge-nav",left));
-            let near=pointer.is_some_and(|pos|avail.contains(pos) && (pos.x-center.x).abs()<size*1.35);
-            let fade=ctx.animate_value_with_time(id,if near{1.}else{0.},0.12);
-            if fade<0.01 && !near {continue;}
-            let response=ui.interact(rect,id,egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.clicked(){self.do_action(ctx,action);}
-            let p=ui.painter();
-            let alpha=if response.hovered(){236.}else{185.};
-            p.circle_filled(center,size/2.,Color32::from_rgba_unmultiplied(22,26,32,(alpha*fade) as u8));
-            p.circle_stroke(center,size/2.,egui::Stroke::new(1.,Color32::from_white_alpha((70.*fade) as u8)));
-            icons::paint(p,rect.shrink(size*0.22),icon,Color32::from_white_alpha((255.*fade) as u8));
+            if !available {
+                continue;
+            }
+            let inset = 18. + size / 2.;
+            let center = Pos2::new(
+                if left {
+                    avail.left() + inset
+                } else {
+                    avail.right() - inset
+                },
+                avail.center().y,
+            );
+            let rect = Rect::from_center_size(center, Vec2::splat(size));
+            let id = ui.scope_id().with(("edge-nav", left));
+            let near = pointer
+                .is_some_and(|pos| avail.contains(pos) && (pos.x - center.x).abs() < size * 1.35);
+            let fade = ctx.animate_value_with_time(id, if near { 1. } else { 0. }, 0.12);
+            if fade < 0.01 && !near {
+                continue;
+            }
+            let response = ui
+                .interact(rect, id, egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                self.do_action(ctx, action);
+            }
+            let p = ui.painter();
+            let alpha = if response.hovered() { 236. } else { 185. };
+            p.circle_filled(
+                center,
+                size / 2.,
+                Color32::from_rgba_unmultiplied(22, 26, 32, (alpha * fade) as u8),
+            );
+            p.circle_stroke(
+                center,
+                size / 2.,
+                egui::Stroke::new(1., Color32::from_white_alpha((70. * fade) as u8)),
+            );
+            icons::paint(
+                p,
+                rect.shrink(size * 0.22),
+                icon,
+                Color32::from_white_alpha((255. * fade) as u8),
+            );
         }
     }
 
@@ -3068,14 +3190,20 @@ impl Lumo {
             Zoom::Scale(s) => s,
         };
         // positive wheel = zoom in; `wheel_zoom_pct`% per notch.
-        let pct = self.wheel_zoom_pct.clamp(1.0, 80.0);
-        let factor = (wheel_lines * (1.0 + pct / 100.0).ln()).exp().clamp(0.80, 1.30);
+        let pct = self.prefs.wheel_zoom_pct.clamp(1.0, 80.0);
+        let factor = (wheel_lines * (1.0 + pct / 100.0).ln())
+            .exp()
+            .clamp(0.80, 1.30);
         let new = (old_scale * factor).clamp(0.02, 40.0);
         self.zoom_flash = Some(Instant::now());
 
         // Anchor point is always computed from the *target* values below.
         let origin = self.view_origin(avail, ctx);
-        let delta = pointer - origin;
+        let delta = if self.prefs.cursor_zoom {
+            pointer
+        } else {
+            avail.center()
+        } - origin;
 
         // animate from wherever we are displayed right now
         self.zoom_anim_start(fit);
@@ -3142,17 +3270,46 @@ impl Lumo {
             );
             let p = ui.painter();
             // Dim only what is outside the box: four strips around it.
-            let left = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y), Pos2::new(screen.min.x, rect.max.y));
-            let right = Rect::from_min_max(Pos2::new(screen.max.x, rect.min.y), Pos2::new(rect.max.x, rect.max.y));
-            let top = Rect::from_min_max(Pos2::new(screen.min.x, rect.min.y), Pos2::new(screen.max.x, screen.min.y));
-            let bottom = Rect::from_min_max(Pos2::new(screen.min.x, screen.max.y), Pos2::new(screen.max.x, rect.max.y));
+            let left = Rect::from_min_max(
+                Pos2::new(rect.min.x, rect.min.y),
+                Pos2::new(screen.min.x, rect.max.y),
+            );
+            let right = Rect::from_min_max(
+                Pos2::new(screen.max.x, rect.min.y),
+                Pos2::new(rect.max.x, rect.max.y),
+            );
+            let top = Rect::from_min_max(
+                Pos2::new(screen.min.x, rect.min.y),
+                Pos2::new(screen.max.x, screen.min.y),
+            );
+            let bottom = Rect::from_min_max(
+                Pos2::new(screen.min.x, screen.max.y),
+                Pos2::new(screen.max.x, rect.max.y),
+            );
             for r in [left, right, top, bottom] {
                 if r.width() > 0.0 && r.height() > 0.0 {
                     p.rect_filled(r, 0.0, Color32::from_black_alpha(140));
                 }
             }
-            p.rect_stroke(screen, 0.0, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Middle);
+            p.rect_stroke(
+                screen,
+                0.0,
+                egui::Stroke::new(2.0, Color32::WHITE),
+                egui::StrokeKind::Middle,
+            );
 
+            if self.prefs.crop_grid != 0 {
+                let t = if self.prefs.crop_grid == 1 {
+                    1. / 3.
+                } else {
+                    0.382
+                };
+                let guide = egui::Stroke::new(1., Color32::from_white_alpha(150));
+                for f in [t, 1. - t] {
+                    p.hline(screen.x_range(), screen.top() + screen.height() * f, guide);
+                    p.vline(screen.left() + screen.width() * f, screen.y_range(), guide);
+                }
+            }
             // The bar only shows once the box is finalized (drag released).
             if self.crop_start.is_none() {
                 let rect = rect.intersect(ui.clip_rect());
@@ -3162,7 +3319,9 @@ impl Lumo {
                 if origin.y + bar_h > rect.max.y {
                     origin.y = (screen.min.y - bar_h - 10.0).max(rect.min.y);
                 }
-                origin.y = origin.y.clamp(rect.top(), (rect.bottom()-bar_h).max(rect.top()));
+                origin.y = origin
+                    .y
+                    .clamp(rect.top(), (rect.bottom() - bar_h).max(rect.top()));
                 origin.x = origin
                     .x
                     .clamp(rect.min.x, (rect.max.x - bar_w).max(rect.min.x));
@@ -3170,17 +3329,40 @@ impl Lumo {
                 Area::new(egui::Id::unique("lumo-crop"))
                     .fixed_pos(origin)
                     .show(ctx, |ui| {
-                        Frame::popup(ui.style()).inner_margin(5.).corner_radius(9.).show(ui,|ui|{
-                            ui.horizontal(|ui|{
-                                ui.spacing_mut().item_spacing.x=5.;
-                                if desktop::item(ui,icons::Icon::Check,"Apply crop",110.,true,true).on_hover_text("Apply crop · Enter").clicked(){
-                                    self.do_action(ctx,Action::CropApply);
-                                }
-                                if desktop::item(ui,icons::Icon::Close,"Cancel",96.,false,true).on_hover_text("Cancel · Esc").clicked(){
-                                    self.do_action(ctx,Action::CropCancel);
-                                }
+                        Frame::popup(ui.style())
+                            .inner_margin(5.)
+                            .corner_radius(9.)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.;
+                                    if desktop::item(
+                                        ui,
+                                        icons::Icon::Check,
+                                        "Apply crop",
+                                        110.,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text("Apply crop · Enter")
+                                    .clicked()
+                                    {
+                                        self.do_action(ctx, Action::CropApply);
+                                    }
+                                    if desktop::item(
+                                        ui,
+                                        icons::Icon::Close,
+                                        "Cancel",
+                                        96.,
+                                        false,
+                                        true,
+                                    )
+                                    .on_hover_text("Cancel · Esc")
+                                    .clicked()
+                                    {
+                                        self.do_action(ctx, Action::CropCancel);
+                                    }
+                                });
                             });
-                        });
                     });
             }
         }
@@ -3229,6 +3411,8 @@ fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
+    Preferences,
+    LeaveReader,
     Next,
     Prev,
     NextDoc,
@@ -3281,7 +3465,10 @@ impl Lumo {
         if self.update_rx.is_some() {
             return;
         }
-        self.update_state = UpdateState::Downloading { done: 0, total: size };
+        self.update_state = UpdateState::Downloading {
+            done: 0,
+            total: size,
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         self.update_rx = Some(rx);
         crate::update::spawn_download(ctx.clone(), tx, url, size);
@@ -3289,7 +3476,9 @@ impl Lumo {
 
     /// Consume finished worker messages.
     fn poll_update(&mut self) {
-        let Some(rx) = self.update_rx.take() else { return };
+        let Some(rx) = self.update_rx.take() else {
+            return;
+        };
         // Terminal message arrived? (Downloading progress is not terminal —
         // more progress messages follow.)
         let mut done = false;
@@ -3311,7 +3500,9 @@ impl Lumo {
                         size,
                     };
                     self.flash = Some((
-                        format!("Update {version} available — click Install update in the status bar"),
+                        format!(
+                            "Update {version} available — click Install update in the status bar"
+                        ),
                         Instant::now(),
                     ));
                 }
@@ -3322,8 +3513,10 @@ impl Lumo {
                     done = true;
                     self.update_state = UpdateState::Ready;
                     self.update_exe = Some(exe);
-                    self.flash =
-                        Some(("Update installed — restart lumo to apply".into(), Instant::now()));
+                    self.flash = Some((
+                        "Update installed — restart lumo to apply".into(),
+                        Instant::now(),
+                    ));
                 }
                 crate::update::Msg::Failed(e) => {
                     done = true;
@@ -3341,7 +3534,10 @@ impl Lumo {
     fn restart_into_update(&mut self, ctx: &egui::Context) {
         // Prefer the path the new binary was written to. current_exe() would
         // resolve to the `.old` backup after the rename-swap (Linux).
-        let exe = self.update_exe.clone().or_else(|| std::env::current_exe().ok());
+        let exe = self
+            .update_exe
+            .clone()
+            .or_else(|| std::env::current_exe().ok());
         if let Some(exe) = exe {
             // Reopen the same files: hand the original command line to the
             // new process (a bare restart would show an empty window).
@@ -3356,7 +3552,8 @@ impl Lumo {
             return;
         }
         self.exit_saved = true;
-        if self.remember_win && !self.fullscreen {
+        self.remember_page();
+        if self.prefs.remember_win && !self.fullscreen {
             let vp = ctx.input(|i| i.viewport().clone());
             let rect = vp.inner_rect.or(vp.outer_rect);
             if let Some(r) = rect {
@@ -3366,7 +3563,7 @@ impl Lumo {
             }
         }
         self.save_settings();
-        if self.reopen_last {
+        if self.prefs.reopen_last {
             self.save_last_session();
         } else {
             Self::clear_last_session();
@@ -3379,7 +3576,7 @@ impl Lumo {
             return;
         }
         let now = Instant::now();
-        let secs = self.slide_secs.clamp(0.5, 120.0);
+        let secs = self.prefs.slide_secs.clamp(0.5, 120.0);
         let due = self
             .slide_next
             .unwrap_or(now + std::time::Duration::from_secs_f32(secs));
@@ -3387,7 +3584,7 @@ impl Lumo {
             self.slide_next = Some(now + std::time::Duration::from_secs_f32(secs));
             let last_doc = self.cur_doc + 1 >= self.docs.len();
             let last_page = self.cur_page + 1 >= self.pages();
-            if last_doc && last_page && !self.slide_loop {
+            if last_doc && last_page && !self.prefs.slide_loop {
                 self.sliding = false;
                 self.slide_next = None;
                 self.flash = Some(("Slideshow ended".into(), Instant::now()));
@@ -3411,19 +3608,20 @@ impl eframe::App for Lumo {
         if !self.startup_done {
             self.startup_done = true;
             desktop::fonts(ctx);
+            self.resume_page();
             crate::update::cleanup_backup();
-            ctx.set_theme(if self.theme_light {
-                egui::ThemePreference::Light
-            } else {
-                egui::ThemePreference::Dark
-            });
-            if self.update_auto {
+            self.configure_theme(ctx, false);
+            if self.prefs.update_check {
                 self.start_update_check(ctx);
             }
-            if self.start_fs && !self.fullscreen {
+            if self.prefs.start_fs && !self.fullscreen {
                 self.do_action(ctx, Action::Fullscreen);
             }
         }
+        if self.light != (ctx.theme() == egui::Theme::Light) {
+            self.configure_theme(ctx, true);
+        }
+        self.animate_theme(ctx);
         // Persist window geometry and the open files when closing.
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_on_exit(ctx);
@@ -3450,8 +3648,13 @@ impl eframe::App for Lumo {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Cover subpixel seams between dock frames and the canvas at fractional DPI.
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0., ui.visuals().panel_fill);
         self.incoming_files(&ctx);
-        self.handle_input(&ctx);
+        if !self.dialog.open {
+            self.handle_input(&ctx);
+        }
 
         // In fullscreen the image gets the whole window: the top bar and
         // status line slide away, and reappear whenever the mouse moves.
@@ -3461,13 +3664,13 @@ impl eframe::App for Lumo {
                 self.last_pointer = pos;
                 self.chrome_until = Some(
                     std::time::Instant::now()
-                        + std::time::Duration::from_secs_f32(self.chrome_hide_secs.max(0.0)),
+                        + std::time::Duration::from_secs_f32(self.prefs.chrome_hide_secs.max(0.0)),
                 );
                 // cursor stays visible while the bars are up
-                if self.hide_cursor_secs > 0.0 {
+                if self.prefs.hide_cursor_secs > 0.0 {
                     self.cursor_until = Some(
                         std::time::Instant::now()
-                            + std::time::Duration::from_secs_f32(self.hide_cursor_secs),
+                            + std::time::Duration::from_secs_f32(self.prefs.hide_cursor_secs),
                     );
                 }
             }
@@ -3479,10 +3682,11 @@ impl eframe::App for Lumo {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait + 0.02));
                 }
             }
-            if self.hide_cursor_secs > 0.0 {
-                let cursor_due = self
-                    .cursor_until
-                    .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs_f32(self.hide_cursor_secs));
+            if self.prefs.hide_cursor_secs > 0.0 {
+                let cursor_due = self.cursor_until.unwrap_or_else(|| {
+                    std::time::Instant::now()
+                        + std::time::Duration::from_secs_f32(self.prefs.hide_cursor_secs)
+                });
                 let wait = (cursor_due - std::time::Instant::now()).as_secs_f32();
                 if wait > 0.0 {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait + 0.02));
@@ -3498,7 +3702,7 @@ impl eframe::App for Lumo {
                 .is_some_and(|t| std::time::Instant::now() < t);
         // Hide the mouse cursor after it has been idle in fullscreen a while.
         if self.fullscreen
-            && self.hide_cursor_secs > 0.0
+            && self.prefs.hide_cursor_secs > 0.0
             && !show_chrome
             && self
                 .cursor_until
@@ -3529,45 +3733,41 @@ impl eframe::App for Lumo {
             }
         }
 
-        if !self.theme_light {
-            let v = ui.visuals_mut();
-            v.panel_fill = Color32::from_rgb(30,33,38);
-            v.widgets.hovered.weak_bg_fill=Color32::from_rgb(49,56,65);
-            v.widgets.active.weak_bg_fill=Color32::from_rgb(54,70,88);
-            v.weak_text_color=Some(Color32::from_rgb(164,174,188));
-            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(46,49,55);
-            v.selection.bg_fill = Color32::from_rgb(39,61,81);
-        }
-        ui.spacing_mut().button_padding = Vec2::new(7.,4.);
+        ui.spacing_mut().button_padding = Vec2::new(7., 4.);
         ui.spacing_mut().item_spacing.y = 5.;
-        if !self.theme_light {
-            let v=ui.visuals_mut();
-            v.widgets.inactive.fg_stroke.color=Color32::from_rgb(213,216,221);
-            v.widgets.noninteractive.fg_stroke.color=Color32::from_rgb(217,220,225);
-            v.widgets.inactive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(60,65,73));
-            v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(52,57,65));
-        }
-        if !self.fullscreen { self.window_bar(ui); }
-        self.topbar(ui);
-        self.desktop.compare &= self.panel_open && !self.desktop.reader && !self.fullscreen;
-        self.status(ui);
         if !self.fullscreen {
-            let right = if self.desktop.reader { self.desktop.settings } else { self.panel_open };
-            self.library_panel(ui,ui.available_width() >= 710. || !right);
-            let previous=self.adjust;
+            self.window_bar(ui);
+        }
+        self.topbar(ui);
+        self.desktop.compare &= !self.desktop.reader && !self.fullscreen;
+        if self.prefs.status_visible || self.desktop.reader {
+            self.status(ui);
+        }
+        if !self.fullscreen {
+            let right = if self.desktop.reader {
+                self.desktop.settings
+            } else {
+                self.panel_open
+            };
+            self.library_panel(ui, ui.available_width() >= 710. || !right);
+            let previous = self.adjust;
             self.studio(ui);
-            if previous!=self.adjust {
-                self.desktop.compare=false;
-                let key=self.key();
+            if previous != self.adjust {
+                self.desktop.compare = false;
+                let key = self.key();
                 self.redo.remove(&key);
                 self.invalidate_edit(key);
             }
             self.filmstrip(ui);
         }
 
-        CentralPanel::default()
-            .frame(Frame::NONE)
-            .show(ui, |ui| self.view_ui(ui));
+        CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
+            if self.dialog.open {
+                ui.disable();
+            }
+            self.view_ui(ui)
+        });
+        self.preferences(&ctx);
 
         if let Some((msg, _)) = self.toast.clone() {
             Area::new(egui::Id::unique("lumo-toast"))
@@ -3607,7 +3807,10 @@ mod tests {
     fn natural_order() {
         let mut names = vec!["img10.png", "img2.png", "Img1.png", "img20.png", "img3.png"];
         names.sort_by(|a, b| nat_cmp(a, b));
-        assert_eq!(names, vec!["Img1.png", "img2.png", "img3.png", "img10.png", "img20.png"]);
+        assert_eq!(
+            names,
+            vec!["Img1.png", "img2.png", "img3.png", "img10.png", "img20.png"]
+        );
     }
 
     #[test]

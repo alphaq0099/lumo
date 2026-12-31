@@ -11,20 +11,22 @@ pub(super) struct Desktop {
     pub(super) library: bool,
     pub(super) strip: bool,
     history: bool,
+    pub(super) bookmarks: Vec<PageKey>,
     pub(super) compare: bool,
-    linked: bool,
-    recent: Vec<PageKey>,
+    pub(super) linked: bool,
+    pub(super) recent: Vec<PageKey>,
     favorites: Vec<PageKey>,
+    reveal: Option<&'static str>,
     pub(super) resize: Option<(PageKey, u32, u32)>,
     pub(super) histogram: Option<(PageKey, usize, [[u32; 128]; 3])>,
     pub(super) reader: bool,
-    pages: bool,
+    pub(super) pages: bool,
     pub(super) settings: bool,
-    width: f32,
-    gap: f32,
+    pub(super) width: f32,
+    pub(super) gap: f32,
     anchor: Option<PageKey>,
     fraction: f32,
-    previews: VecDeque<(PreviewKey, Result<Tex, String>)>,
+    pub(super) previews: VecDeque<(PreviewKey, Result<Tex, String>)>,
     pending: Option<mpsc::Receiver<PreviewResult>>,
     last_strip: Option<PageKey>,
 }
@@ -109,11 +111,7 @@ pub(super) fn fonts(ctx: &egui::Context) {
     });
 }
 pub(super) fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(142, 201, 255)
-    } else {
-        Color32::from_rgb(25, 94, 156)
-    }
+    ui.visuals().hyperlink_color
 }
 fn glyph(ui: &Ui, center: Pos2, icon: Icon, size: f32, color: Color32) {
     icons::paint(
@@ -203,6 +201,15 @@ fn section(ui: &mut Ui, title: &str, default: bool, body: impl FnOnce(&mut Ui)) 
         let mut open = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(default));
         let (r, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.), Sense::click());
+        let reveal = egui::Id::unique("reveal");
+        if ui.data(|d| d.get_temp::<&'static str>(reveal)) == Some(title) {
+            open = true;
+            ui.data_mut(|d| {
+                d.remove::<&'static str>(reveal);
+                d.insert_temp(id, true);
+            });
+            ui.scroll_to_rect(r, Some(egui::Align::Min));
+        }
         if response.clicked() {
             open = !open;
             ui.data_mut(|d| d.insert_temp(id, open));
@@ -286,7 +293,7 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
                 if response.hovered() || response.dragged() {
                     accent(ui)
                 } else {
-                    Color32::from_gray(206)
+                    ui.visuals().text_color()
                 },
             );
             ui.add(egui::DragValue::new(value).range(-100..=100));
@@ -353,7 +360,12 @@ impl Lumo {
             self.desktop.strip = true;
         }
     }
+    pub(super) fn reveal_section(&mut self, title: &'static str) {
+        self.panel_open = true;
+        self.desktop.reveal = Some(title);
+    }
     pub(super) fn toggle_reader(&mut self) {
+        self.remember_page();
         if self.docs.is_empty() {
             self.open_dialog();
             if self.docs.is_empty() {
@@ -371,10 +383,8 @@ impl Lumo {
     }
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         let avail = ui.available_rect_before_wrap();
-        if !self.theme_light {
-            ui.painter()
-                .rect_filled(avail, 0., Color32::from_rgb(18, 19, 23));
-        }
+        ui.painter()
+            .rect_filled(avail, 0., ui.visuals().extreme_bg_color);
         let logo = self.logo_texture(ui.ctx());
         let compact = avail.height() < 395. || avail.width() < 400.;
         ui.vertical_centered(|ui| {
@@ -384,7 +394,7 @@ impl Lumo {
                 if let Some(id) = logo {
                     let size = if compact { 64. } else { 136. };
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-                    if !self.theme_light {
+                    if ui.visuals().dark_mode {
                         for n in 1..=14 {
                             for j in 0..8 {
                                 let d = Vec2::angled(j as f32 * 0.7853982 + n as f32 * 0.3);
@@ -401,11 +411,7 @@ impl Lumo {
                         id,
                         r,
                         uv(),
-                        if self.theme_light {
-                            Color32::BLACK
-                        } else {
-                            Color32::WHITE
-                        },
+                        Color32::WHITE.lerp_to_gamma(Color32::BLACK, self.light_mix()),
                     );
                 }
                 ui.label(
@@ -424,7 +430,10 @@ impl Lumo {
                 .corner_radius(10.)
                 .show(ui, |ui| {
                     ui.set_max_width((avail.width() - 40.).clamp(110., 400.));
-                    ui.label("Drag and drop an image, or open a file  (Ctrl+O)");
+                    ui.label(format!(
+                        "Drag and drop an image, or open a file  ({})",
+                        self.prefs.binding(Action::Open).unwrap_or("Ctrl+O")
+                    ));
                     ui.add_space(9.);
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(((ui.available_width() - 380.) * 0.5).max(0.));
@@ -448,7 +457,11 @@ impl Lumo {
                         p.rect_filled(
                             r,
                             6.,
-                            Color32::from_white_alpha(if response.hovered() { 18 } else { 6 }),
+                            if response.hovered() {
+                                ui.visuals().widgets.hovered.weak_bg_fill
+                            } else {
+                                ui.visuals().extreme_bg_color
+                            },
                         );
                         p.extend(egui::Shape::dashed_line(
                             &[
@@ -458,12 +471,12 @@ impl Lumo {
                                 r.left_bottom(),
                                 r.left_top(),
                             ],
-                            Stroke::new(1., Color32::from_gray(94)),
+                            Stroke::new(1., ui.visuals().weak_text_color().gamma_multiply(0.65)),
                             5.,
                             4.,
                         ));
                         let c = r.center() - Vec2::new(0., 12.);
-                        let stroke = Stroke::new(1.6, Color32::GRAY);
+                        let stroke = Stroke::new(1.6, ui.visuals().weak_text_color());
                         p.rect_stroke(
                             Rect::from_center_size(c, Vec2::new(29., 25.)),
                             4.,
@@ -486,7 +499,7 @@ impl Lumo {
                             Align2::CENTER_CENTER,
                             "Drop Zone",
                             egui::FontId::proportional(15.),
-                            Color32::from_gray(170),
+                            ui.visuals().weak_text_color(),
                         );
                         if response.clicked() {
                             self.open_dialog();
@@ -505,6 +518,7 @@ impl Lumo {
             };
         let mut open = want;
         Panel::left("library")
+            .show_separator_line(false)
             .default_size(210.)
             .min_size(150.)
             .max_size(320.)
@@ -655,16 +669,23 @@ impl Lumo {
                 } else {
                     self.docs.len()
                 };
-                ScrollArea::vertical().show_rows(ui, 27., count, |ui, range| {
-                    for j in range {
-                        let key = if self.desktop.history {
-                            self.desktop.recent[j]
-                        } else {
-                            (j, 0)
-                        };
-                        self.doc_link(ui, key);
-                    }
-                });
+                // A changing scrollbar must not feed its animated width back into
+                // the resizable panel. Each tab also keeps its own scroll offset.
+                let bounds = ui.available_rect_before_wrap();
+                let mut list = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+                list.shrink_clip_rect(bounds);
+                ScrollArea::vertical()
+                    .id_salt(("documents", self.desktop.history))
+                    .show_rows(&mut list, 27., count, |ui, range| {
+                        for j in range {
+                            let key = if self.desktop.history {
+                                self.desktop.recent[j]
+                            } else {
+                                (j, 0)
+                            };
+                            self.doc_link(ui, key);
+                        }
+                    });
             });
         if want != open {
             if reading {
@@ -697,20 +718,15 @@ impl Lumo {
         let (r, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 94.), Sense::hover());
         let paint = ui.painter();
-        paint.rect_filled(r, 6., Color32::from_rgb(25, 27, 31));
+        paint.rect_filled(r, 6., ui.visuals().window_fill);
         for i in 1..4 {
             paint.vline(
                 r.left() + r.width() * i as f32 / 4.,
                 r.y_range(),
-                Stroke::new(1., Color32::from_white_alpha(24)),
+                ui.visuals().widgets.noninteractive.bg_stroke,
             );
         }
-        paint.rect_stroke(
-            r,
-            6.,
-            Stroke::new(1., Color32::from_gray(62)),
-            egui::StrokeKind::Inside,
-        );
+        paint.rect_stroke(r, 6., ui.visuals().window_stroke, egui::StrokeKind::Inside);
         let Some(img) = self
             .cache
             .get(&key)
@@ -728,8 +744,16 @@ impl Lumo {
                 for x in 0..w {
                     let pixel = img.get_pixel(x * img.width() / w, y * img.height() / h);
                     if pixel[3] != 0 {
-                        for c in 0..3 {
-                            bins[c][pixel[c] as usize / 2] += 1;
+                        if self.prefs.luminance {
+                            let l = (2126 * pixel[0] as usize
+                                + 7152 * pixel[1] as usize
+                                + 722 * pixel[2] as usize)
+                                / 20000;
+                            bins[0][l] += 1;
+                        } else {
+                            for c in 0..3 {
+                                bins[c][pixel[c] as usize / 2] += 1;
+                            }
                         }
                     }
                 }
@@ -748,10 +772,22 @@ impl Lumo {
             }
         }
         let plot = r.shrink(3.);
-        for (data, [red, green, blue]) in
-            smoothed
-                .iter()
-                .zip([[231, 100, 87], [103, 198, 129], [80, 157, 251]])
+        for (data, [red, green, blue]) in smoothed
+            .iter()
+            .zip(if self.prefs.luminance {
+                if ui.visuals().dark_mode {
+                    [[206, 210, 218]; 3]
+                } else {
+                    [[63, 76, 95]; 3]
+                }
+            } else {
+                if ui.visuals().dark_mode {
+                    [[231, 100, 87], [103, 198, 129], [80, 157, 251]]
+                } else {
+                    [[202, 55, 52], [26, 134, 70], [30, 102, 200]]
+                }
+            })
+            .take(if self.prefs.luminance { 1 } else { 3 })
         {
             let mut points = Vec::with_capacity(128);
             let mut fill = egui::Mesh::default();
@@ -789,6 +825,7 @@ impl Lumo {
         };
         let mut open = want;
         Panel::right("studio")
+            .show_separator_line(false)
             .default_size(238.)
             .min_size(208.)
             .max_size(340.)
@@ -815,15 +852,18 @@ impl Lumo {
                     ui.spacing_mut().item_spacing.y = 3.;
                     ui.visuals_mut().disabled_alpha = 0.78;
                     if reading {
-                        ui.strong("Continuous scroll");
+                        ui.strong(reader::MODES[self.prefs.read_mode]);
                         ui.label("Page width");
                         ui.add(egui::Slider::new(&mut self.desktop.width, 0.3..=1.));
                         if item(ui, Icon::Width, "Fit width", 104., false, true).clicked() {
                             self.desktop.width = 1.;
                         }
                         ui.label("Page spacing");
-                        ui.add(egui::Slider::new(&mut self.desktop.gap, 0.0..=48.));
+                        ui.add(egui::Slider::new(&mut self.desktop.gap, 0.0..=100.));
                         return;
+                    }
+                    if let Some(title) = self.desktop.reveal.take() {
+                        ui.data_mut(|d| d.insert_temp(egui::Id::unique("reveal"), title));
                     }
                     section(ui, "Histogram", true, |ui| self.histogram(ui));
                     ui.separator();
@@ -1092,28 +1132,28 @@ impl Lumo {
         }
     }
     // An album is its own sequence. Individual images follow the explicit selection.
-    fn sequence_len(&self) -> usize {
+    pub(super) fn sequence_len(&self) -> usize {
         if self.doc().is_some_and(|d| d.kind == doc::DocKind::Image) {
             self.docs.len()
         } else {
             self.pages()
         }
     }
-    fn sequence_index(&self) -> usize {
+    pub(super) fn sequence_index(&self) -> usize {
         if self.doc().is_some_and(|d| d.kind == doc::DocKind::Image) {
             self.cur_doc
         } else {
             self.cur_page
         }
     }
-    fn sequence_key(&self, i: usize) -> PageKey {
+    pub(super) fn sequence_key(&self, i: usize) -> PageKey {
         if self.doc().is_some_and(|d| d.kind == doc::DocKind::Image) {
             (i, 0)
         } else {
             (self.cur_doc, i)
         }
     }
-    fn jump_sequence(&mut self, i: usize) {
+    pub(super) fn jump_sequence(&mut self, i: usize) {
         let k = self.sequence_key(i);
         self.goto(k.0, k.1);
         self.desktop.anchor = None;
@@ -1125,7 +1165,7 @@ impl Lumo {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("lumo — {label}")));
             self.desktop.recent.retain(|x| *x != k);
             self.desktop.recent.insert(0, k);
-            self.desktop.recent.truncate(50);
+            self.desktop.recent.truncate(self.prefs.history_limit);
         }
         if let Some(rx) = &self.desktop.pending {
             match rx.try_recv() {
@@ -1139,10 +1179,10 @@ impl Lumo {
                     self.desktop.previews.retain(|((_, large), _)| {
                         if *large {
                             big += 1;
-                            big <= 6
+                            big <= self.prefs.reader_cache
                         } else {
                             small += 1;
-                            small <= 64
+                            small <= self.prefs.thumbnails
                         }
                     });
                 }
@@ -1151,7 +1191,7 @@ impl Lumo {
             }
         }
     }
-    fn preview(
+    pub(super) fn preview(
         &mut self,
         ctx: &egui::Context,
         k: PageKey,
@@ -1261,7 +1301,9 @@ impl Lumo {
                                 Color32::WHITE,
                             );
                         }
-                        let label = if self.docs[key.0].kind == doc::DocKind::Image {
+                        let label = if !self.prefs.filenames {
+                            String::new()
+                        } else if self.docs[key.0].kind == doc::DocKind::Image {
                             truncate_file_name(&self.docs[key.0].label, 13)
                         } else {
                             format!("Page {}", key.1 + 1)
@@ -1291,10 +1333,10 @@ impl Lumo {
                 }
             }
             if tool(ui, Icon::Prev, "Previous page", false, 30.) {
-                self.prev_page();
+                self.turn(false);
             }
             if tool(ui, Icon::Next, "Next page", false, 30.) {
-                self.next_page();
+                self.turn(true);
             }
             ui.separator();
             if item(ui, Icon::Width, "Fit width", 98., false, false).clicked() {
@@ -1332,15 +1374,29 @@ impl Lumo {
             {
                 self.jump_sequence(p - 1);
             }
-            ui.label("Esc to exit");
+            ui.label(format!(
+                "{} to exit",
+                self.prefs.binding(Action::LeaveReader).unwrap_or("Esc")
+            ));
         });
     }
     pub(super) fn read_pages(&mut self, ui: &mut Ui) {
         let bounds = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(bounds, Sense::drag());
-        ui.painter()
-            .rect_filled(bounds, 0., Color32::from_rgb(18, 19, 22));
-        let width = (bounds.width() * self.desktop.width).max(1.);
+        ui.painter().rect_filled(
+            bounds,
+            0.,
+            Self::bg_color(self.prefs.reader_bg)
+                .lerp_to_gamma(Self::bg_color(self.prefs.light_reader_bg), self.light_mix()),
+        );
+        if self.prefs.read_mode != 0 {
+            self.paged_reader(ui, bounds, response);
+            return;
+        }
+        let mut width = (bounds.width() * self.desktop.width).max(1.);
+        if self.prefs.max_width > 0. {
+            width = width.min(self.prefs.max_width);
+        }
         let gap = self.desktop.gap;
         let mut i = self.sequence_index();
         if self.desktop.anchor != Some(self.key()) {
@@ -1348,7 +1404,22 @@ impl Lumo {
             self.desktop.anchor = Some(self.key());
         }
         let mut movement = if response.hovered() {
-            ui.input(|i| i.smooth_scroll_delta().y)
+            ui.input(|i| {
+                if self.prefs.smooth_scroll {
+                    i.smooth_scroll_delta().y
+                } else {
+                    i.events
+                        .iter()
+                        .filter_map(|e| {
+                            if let egui::Event::MouseWheel { delta, .. } = e {
+                                Some(delta.y.signum() * 54.)
+                            } else {
+                                None
+                            }
+                        })
+                        .sum()
+                }
+            })
         } else {
             0.
         };
@@ -1357,8 +1428,8 @@ impl Lumo {
             (i.key_down(Key::ArrowUp) as i32 - i.key_down(Key::ArrowDown) as i32) as f32
                 * i.stable_dt
         });
-        if keyboard != 0. {
-            movement += keyboard * self.autoscroll_speed * bounds.height();
+        if keyboard != 0. && !self.dialog.open {
+            movement += keyboard * self.prefs.autoscroll_speed * bounds.height();
             ui.ctx().request_repaint();
         }
         let mut top = bounds.top();
@@ -1447,7 +1518,9 @@ impl Lumo {
                 break;
             }
             if top >= bounds.bottom() {
-                let _ = self.preview(ui.ctx(), self.sequence_key(i), true);
+                if self.prefs.preload {
+                    let _ = self.preview(ui.ctx(), self.sequence_key(i), true);
+                }
                 break;
             }
         }

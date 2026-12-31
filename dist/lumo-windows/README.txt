@@ -1,4 +1,4 @@
-lumo — Windows x64 build
+lumo 0.5.0 — Windows x64 build
 ========================
 
 Quick start
@@ -20,8 +20,13 @@ Multi-select from Explorer (right-click)
 
 Or simply: select files and DRAG them onto the lumo window.
 
-Keys
-----
+Preferences
+-----------
+Open Edit > Preferences (Ctrl+,) to change the theme, reading layout,
+keyboard shortcuts, export defaults and memory use.
+
+Default keys
+------------
 -> / Space      next page          <- / Backspace  previous page
 PgUp / PgDn     previous / next FILE in the selection
 Home / End      first / last page of current file
@@ -37,7 +42,10 @@ Ctrl+Shift+S    save as
 
 Comics
 ------
-Use Reader for continuous scrolling. PgUp and PgDn change pages in Reader.
+Reader supports continuous, single-page and double-page layouts.
+Enable right-to-left navigation in Reader for manga. Archive progress
+is saved by default. Bookmarks last for the current session.
+PgUp and PgDn change pages in Reader.
 Press Esc to return to the viewer. CBZ / ZIP / EPUB open directly. CBR / RAR work the same way (lumo reads them
 on the fly; no unrar.exe needed).
 

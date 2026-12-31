@@ -15,8 +15,10 @@ pub fn save_as(image: &DynamicImage, path: &Path, jpeg_q: u8) -> anyhow::Result<
     let mut buf: Vec<u8> = Vec::new();
     match ext.as_str() {
         "jpg" | "jpeg" | "jfif" => {
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, jpeg_q.clamp(1, 100));
-            enc.encode_image(image).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut enc =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, jpeg_q.clamp(1, 100));
+            enc.encode_image(image)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         "png" | "apng" => image
             .write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
@@ -67,20 +69,24 @@ pub fn overwrite(
     image: &DynamicImage,
     source_path: &Path,
     has_edits: bool,
+    backup_enabled: bool,
     jpeg_q: u8,
 ) -> anyhow::Result<()> {
     if !has_edits {
         anyhow::bail!("Nothing to save: this page has no edits.");
     }
-    if !std::fs::metadata(source_path).map(|m| m.is_file()).unwrap_or(false) {
+    if !std::fs::metadata(source_path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
         anyhow::bail!(
             "This page lives inside an archive/PDF. Use Save As (Ctrl+Shift+S) to export it."
         );
     }
 
-    if let Some(backup) = backup_path(source_path) {
+    if let Some(backup) = backup_path(source_path).filter(|_| backup_enabled) {
         if !backup.exists() {
-            std::fs::copy(source_path, &backup).ok();
+            std::fs::copy(source_path, &backup).context("Could not back up the original")?;
         }
     }
 
@@ -109,12 +115,17 @@ pub struct Adjust {
 
 impl Default for Adjust {
     fn default() -> Self {
-        Self { tone: [0;5], brightness: 0, contrast: 0, saturation: 0 }
+        Self {
+            tone: [0; 5],
+            brightness: 0,
+            contrast: 0,
+            saturation: 0,
+        }
     }
 }
 
 impl Adjust {
     pub fn is_neutral(&self) -> bool {
-        self.tone == [0;5] && self.brightness == 0 && self.contrast == 0 && self.saturation == 0
+        self.tone == [0; 5] && self.brightness == 0 && self.contrast == 0 && self.saturation == 0
     }
 }
