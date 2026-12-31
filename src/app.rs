@@ -158,14 +158,11 @@ fn rgba_to_color_image(w: u32, h: u32, raw: &[u8]) -> ColorImage {
     ColorImage::new([w as usize, h as usize], pixels)
 }
 
-/// Characters of the file name shown in the title row before adding "...".
-const TITLE_FILE_NAME_LIMIT: usize = 40;
-
 /// Version of the on-disk settings layout. Older configs have no version
 /// line, which lets changed defaults apply once after an update.
 const CONFIG_REV: f32 = 1.0;
 
-/// Shorten a file name for the title row without splitting UTF-8 characters.
+/// Shorten a file name without splitting UTF-8 characters.
 fn truncate_file_name(name: &str, limit: usize) -> String {
     let mut chars = name.chars();
     let prefix: String = chars.by_ref().take(limit).collect();
@@ -177,6 +174,7 @@ fn truncate_file_name(name: &str, limit: usize) -> String {
 }
 
 mod desktop;
+mod window;
 
 #[derive(Clone,Copy)]
 enum Reapply { Op(EditOp), Preview(Adjust) }
@@ -2502,7 +2500,7 @@ impl Lumo {
             Action::ZoomIn => "Zoom in  (+)",
             Action::ZoomOut => "Zoom out  (-)",
             Action::Zoom100 => "100%  (1)",
-            Action::Panel => "Adjustments  (P)",
+            Action::Panel => "Adjustments  (Ctrl+A)",
             Action::Fullscreen => "Fullscreen  (F11)",
             Action::Slideshow => "Slideshow  (S)",
             Action::CheckUpdates => "Check for updates…",
@@ -3549,6 +3547,7 @@ impl eframe::App for Lumo {
             v.widgets.inactive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(60,65,73));
             v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(52,57,65));
         }
+        if !self.fullscreen { self.window_bar(ui); }
         self.topbar(ui);
         self.desktop.compare &= self.panel_open && !self.desktop.reader && !self.fullscreen;
         self.status(ui);

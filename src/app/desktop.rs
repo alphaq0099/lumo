@@ -97,7 +97,8 @@ pub(super) fn fonts(ctx: &egui::Context) {
         style.spacing.menu_margin = egui::Margin::same(6);
         style.spacing.button_padding = Vec2::new(8., 5.);
         style.spacing.scroll.bar_width = 5.;
-        style.spacing.scroll.floating = true;
+        style.spacing.scroll.floating = false;
+        style.spacing.scroll.foreground_color = false;
         style.spacing.scroll.floating_width = 2.;
         style.visuals.menu_corner_radius = egui::CornerRadius::same(8);
         for t in [egui::TextStyle::Button, egui::TextStyle::Body] {
@@ -195,6 +196,7 @@ pub(super) fn item(
         );
     response
 }
+const GUTTER: f32 = 7.;
 fn section(ui: &mut Ui, title: &str, default: bool, body: impl FnOnce(&mut Ui)) {
     ui.push_id(title, |ui| {
         let id = ui.scope_id();
@@ -210,7 +212,7 @@ fn section(ui: &mut Ui, title: &str, default: bool, body: impl FnOnce(&mut Ui)) 
                 .rect_filled(r, 4., ui.visuals().widgets.hovered.weak_bg_fill);
         }
         ui.painter().text(
-            r.left_center() + Vec2::new(7., 0.),
+            r.left_center() + Vec2::new(GUTTER, 0.),
             Align2::LEFT_CENTER,
             title,
             egui::FontId::proportional(13.5),
@@ -236,8 +238,8 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
             let (r, response) =
                 ui.allocate_exact_size(Vec2::new(width, 34.), Sense::click_and_drag());
             let y = r.bottom() - 6.;
-            let x = r.left() + 4.;
-            let w = width - 8.;
+            let x = r.left() + GUTTER;
+            let w = width - GUTTER - 4.;
             if let Some(pos) = response.interact_pointer_pos() {
                 *value = (((pos.x - x) / w * 200. - 100.).round() as i32).clamp(-100, 100);
             }
@@ -246,7 +248,7 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
             }
             let paint = ui.painter();
             paint.text(
-                r.min,
+                r.min + Vec2::new(GUTTER, 0.),
                 Align2::LEFT_TOP,
                 label,
                 egui::FontId::proportional(12.5),
@@ -511,11 +513,12 @@ impl Lumo {
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.);
                     if reading {
+                        ui.add_space(GUTTER);
                         ui.label(RichText::new("Pages").size(16.).strong());
                     } else {
                         ui.spacing_mut().item_spacing.x =
                             if ui.available_width() > 165. { 17. } else { 9. };
-                        ui.add_space(2.);
+                        ui.add_space(GUTTER);
                         for (history, name) in [(false, "Library"), (true, "History")] {
                             let tab = ui.add(
                                 egui::Button::new(RichText::new(name).size(14.).color(
@@ -622,7 +625,10 @@ impl Lumo {
                             });
                             section(ui, "Favorites", false, |ui| {
                                 if self.desktop.favorites.is_empty() {
-                                    ui.weak("No favorites yet");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_space(GUTTER);
+                                        ui.weak("No favorites yet");
+                                    });
                                 }
                                 for key in self.desktop.favorites.clone() {
                                     self.doc_link(ui, key);
@@ -632,6 +638,7 @@ impl Lumo {
                     if !self.docs.is_empty() {
                         ui.separator();
                         ui.horizontal(|ui| {
+                            ui.add_space(GUTTER);
                             ui.strong("Images");
                             ui.weak(format!("({})", self.docs.len()));
                         });
@@ -639,7 +646,10 @@ impl Lumo {
                 }
                 let count = if self.desktop.history {
                     if self.desktop.recent.is_empty() {
-                        ui.weak("No recently viewed images");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(GUTTER);
+                            ui.weak("No recently viewed images");
+                        });
                     }
                     self.desktop.recent.len()
                 } else {
@@ -786,6 +796,7 @@ impl Lumo {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 3.);
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.);
+                    ui.add_space(GUTTER);
                     ui.label(
                         RichText::new(if reading { "Reading" } else { "Adjustments" })
                             .size(16.)
@@ -1050,7 +1061,10 @@ impl Lumo {
                                     self.push_op(EditOp::Resize { w, h });
                                 }
                             } else {
-                                ui.weak("Open an image to resize it");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(GUTTER);
+                                    ui.weak("Open an image to resize it");
+                                });
                             }
                         });
                         ui.separator();
@@ -1107,8 +1121,8 @@ impl Lumo {
     pub(super) fn desktop_tick(&mut self, ctx: &egui::Context) {
         let k = self.key();
         if self.doc().is_some() && self.desktop.recent.first() != Some(&k) {
-            let label = truncate_file_name(&self.docs[k.0].label, TITLE_FILE_NAME_LIMIT);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{label}  —  lumo")));
+            let label = &self.docs[k.0].label;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("lumo — {label}")));
             self.desktop.recent.retain(|x| *x != k);
             self.desktop.recent.insert(0, k);
             self.desktop.recent.truncate(50);

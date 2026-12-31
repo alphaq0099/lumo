@@ -29,14 +29,16 @@ mouse wheel     zoom (at cursor)   drag            pan
 0 / 1           fit / 100%         + / -           zoom in / out
 F11 or F        fullscreen         Ctrl+O          open files
 Ctrl+R / L      rotate             Ctrl+H / V      flip
-Ctrl+X          crop (drag a box, Enter applies, Esc cancels)
-Ctrl+Z          undo               Ctrl+C          copy image
+Ctrl+Shift+X    crop (drag a box, Enter applies, Esc cancels)
+Ctrl+Z          undo               Ctrl+Y          redo
+Ctrl+A          adjustments        Ctrl+C          copy image
 Ctrl+S          save (keeps a one-time .original. backup)
 Ctrl+Shift+S    save as
 
 Comics
 ------
-CBZ / ZIP / EPUB open directly. CBR / RAR work the same way (lumo reads them
+Use Reader for continuous scrolling. PgUp and PgDn change pages in Reader.
+Press Esc to return to the viewer. CBZ / ZIP / EPUB open directly. CBR / RAR work the same way (lumo reads them
 on the fly; no unrar.exe needed).
 
 PDF (optional)

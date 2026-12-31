@@ -49,6 +49,7 @@ fn main() -> Result<(), eframe::Error> {
     let remembered = app::Lumo::win_rect_from_conf();
     let mut viewport = egui::ViewportBuilder::default()
         .with_min_inner_size([420.0, 300.0])
+        .with_decorations(false)
         .with_title("lumo")
         .with_app_id("lumo");
     // Taskbar / title-bar icon, decoded from the PNG embedded in the binary.
