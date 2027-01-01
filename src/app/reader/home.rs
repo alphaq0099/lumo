@@ -666,7 +666,17 @@ impl Lumo {
             );
         }
         egui::Popup::menu(&menu).show(|ui| {
-            self.edit_labels(ui, p);
+            if ui.button("Edit tags…").clicked() {
+                self.desktop.comics.runtime.editing_tags = Some(p.to_owned());
+                self.desktop.comics.runtime.focus_input = true;
+                ui.close();
+            }
+            if ui.button("Collections…").clicked() {
+                self.desktop.comics.runtime.editing_collections = Some(p.to_owned());
+                self.desktop.comics.runtime.new_collection.clear();
+                self.desktop.comics.runtime.focus_input = true;
+                ui.close();
+            }
             ui.separator();
             self.hidden_menu(ui, p);
             if ui

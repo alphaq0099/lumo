@@ -12,6 +12,50 @@ pub(super) const STATUS: &[&str] = &[
     "Plan to read",
     "Dropped",
 ];
+pub(super) const TYPES: &[&str] = &["Manga", "Manhwa", "Manhua", "Oneshot", "Comic"];
+pub(super) const RATINGS: &[&str] = &["Safe", "Suggestive", "Erotica", "Pornographic"];
+pub(super) fn rating_colors(rating: usize) -> (Color32, Color32) {
+    match rating {
+        1 => (
+            Color32::from_rgb(245, 194, 66),
+            Color32::from_rgba_unmultiplied(64, 52, 20, 225),
+        ),
+        2 => (
+            Color32::from_rgb(255, 146, 72),
+            Color32::from_rgba_unmultiplied(68, 38, 18, 225),
+        ),
+        3 => (
+            Color32::from_rgb(255, 96, 96),
+            Color32::from_rgba_unmultiplied(70, 24, 28, 225),
+        ),
+        _ => (
+            Color32::from_rgb(56, 211, 132),
+            Color32::from_rgba_unmultiplied(24, 58, 44, 225),
+        ),
+    }
+}
+fn draw_pen(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.35, color);
+    // Diagonal pencil body pointing bottom-left
+    painter.line_segment(
+        [center + Vec2::new(4.2, -4.2), center + Vec2::new(-2.2, 2.2)],
+        stroke,
+    );
+    painter.line_segment(
+        [center + Vec2::new(2.2, -2.2), center + Vec2::new(4.2, -0.2)],
+        egui::Stroke::new(1.0, color),
+    );
+    painter.add(egui::Shape::line(
+        vec![
+            center + Vec2::new(-4.5, 4.5),
+            center + Vec2::new(-2.2, 2.2),
+            center + Vec2::new(1.5, -5.0),
+            center + Vec2::new(5.0, -1.5),
+            center + Vec2::new(-2.2, 2.2),
+        ],
+        stroke,
+    ));
+}
 const FILTER: &[&str] = &[
     "All chapters",
     "In progress",
@@ -25,6 +69,7 @@ pub(super) struct State {
     pub(super) home: super::home::Home,
     series: BTreeMap<PathBuf, Book>,
     chapters: BTreeMap<PathBuf, Mark>,
+    pub(super) collections: BTreeSet<String>,
     pub(super) history: Vec<PathBuf>,
     pub(super) last: Option<PathBuf>,
 }
@@ -34,6 +79,8 @@ pub(super) struct Book {
     pub(super) tags: String,
     pub(super) lists: String,
     pub(super) status: usize,
+    pub(super) media_type: usize,
+    pub(super) rating: usize,
     last: Option<PathBuf>,
     cover: Option<(PathBuf, usize)>,
     layout: Option<Layout>,
@@ -93,6 +140,11 @@ pub(super) struct Runtime {
     blur: Option<mpsc::Receiver<(PathBuf, usize, Option<ColorImage>)>>,
     failed: Option<(PathBuf, usize)>,
     hide_thumbs: bool,
+    pub(super) editing_tags: Option<PathBuf>,
+    pub(super) editing_collections: Option<PathBuf>,
+    pub(super) creating_collection: bool,
+    pub(super) new_collection: String,
+    pub(super) focus_input: bool,
 }
 #[derive(Default, Debug)]
 struct Info {
@@ -296,6 +348,93 @@ impl Library {
     }
     pub(super) fn book(&self, p: &Path) -> Book {
         self.runtime.data.series.get(p).cloned().unwrap_or_default()
+    }
+    pub(super) fn all_collections(&self) -> BTreeSet<String> {
+        let mut out = self.runtime.data.collections.clone();
+        for p in self.groups.keys() {
+            if !self.show_hidden && self.is_hidden(p) {
+                continue;
+            }
+            for name in self
+                .book(p)
+                .lists
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                out.insert(name.to_owned());
+            }
+        }
+        out
+    }
+    pub(super) fn series_collections(&self, folder: &Path) -> Vec<String> {
+        self.book(folder)
+            .lists
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+            .collect()
+    }
+    pub(super) fn collection_count(&self, name: &str) -> usize {
+        self.groups
+            .keys()
+            .filter(|p| !self.is_hidden(p))
+            .filter(|p| {
+                self.book(p)
+                    .lists
+                    .split(',')
+                    .map(str::trim)
+                    .any(|v| v == name)
+            })
+            .count()
+    }
+    pub(super) fn set_series_collection(&mut self, folder: &Path, name: &str, member: bool) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let mut items: Vec<String> = self
+            .series_collections(folder)
+            .into_iter()
+            .filter(|v| v != name)
+            .collect();
+        if member {
+            items.push(name.to_owned());
+            self.runtime.data.collections.insert(name.to_owned());
+        }
+        self.runtime
+            .data
+            .series
+            .entry(folder.to_owned())
+            .or_default()
+            .lists = items.join(", ");
+    }
+    pub(super) fn create_collection(&mut self, name: &str, attach: Option<&Path>) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.runtime.data.collections.insert(trimmed.to_owned());
+        if let Some(folder) = attach {
+            self.set_series_collection(folder, trimmed, true);
+        }
+        true
+    }
+    pub(super) fn delete_collection(&mut self, name: &str) {
+        self.runtime.data.collections.remove(name);
+        for book in self.runtime.data.series.values_mut() {
+            let items: Vec<&str> = book
+                .lists
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && *v != name)
+                .collect();
+            book.lists = items.join(", ");
+        }
+        if self.list == name {
+            self.list.clear();
+        }
     }
     fn cover(&self, p: &Path, first: usize) -> (PathBuf, usize) {
         self.runtime
@@ -697,30 +836,258 @@ impl Lumo {
             *desc = !*desc;
         }
     }
-    pub(super) fn edit_labels(&mut self, ui: &mut Ui, folder: &Path) {
-        let book = self
-            .desktop
-            .comics
-            .runtime
-            .data
-            .series
-            .entry(folder.to_owned())
-            .or_default();
-        ui.set_min_width(215.);
-        ui.label("Tags");
-        let tags = ui.add(
-            egui::TextEdit::singleline(&mut book.tags)
-                .hint_text("Comedy, Adventure")
-                .desired_width(215.),
-        );
-        ui.label("Custom lists");
-        let lists = ui.add(
-            egui::TextEdit::singleline(&mut book.lists)
-                .hint_text("Colorized manga only")
-                .desired_width(215.),
-        );
-        ui.weak("Separate names with commas");
-        if tags.changed() || lists.changed() {
+    pub(super) fn reader_modals(&mut self, ctx: &egui::Context) {
+        let mut dirty = false;
+        if let Some(folder) = self.desktop.comics.runtime.editing_tags.clone() {
+            let mut open = true;
+            let mut close = false;
+            let title = format!("Edit tags — {}", series_name(&folder));
+            let focus = std::mem::take(&mut self.desktop.comics.runtime.focus_input);
+            egui::Window::new(title)
+                .id(egui::Id::unique("lumo-edit-tags-modal"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(360., 0.))
+                .show(ctx, |ui| {
+                    let book = self
+                        .desktop
+                        .comics
+                        .runtime
+                        .data
+                        .series
+                        .entry(folder.clone())
+                        .or_default();
+                    let accent = desktop::accent(ui);
+                    ui.label(RichText::new("Type").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                        for (idx, name) in TYPES.iter().enumerate() {
+                            let selected = book.media_type.min(TYPES.len() - 1) == idx;
+                            let btn = egui::Button::new(
+                                RichText::new(name.to_ascii_uppercase())
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if selected {
+                                        Color32::from_rgb(10, 23, 34)
+                                    } else {
+                                        ui.visuals().text_color()
+                                    }),
+                            )
+                            .fill(if selected {
+                                accent
+                            } else {
+                                ui.visuals().widgets.inactive.weak_bg_fill
+                            })
+                            .corner_radius(5.);
+                            if ui.add(btn).clicked() {
+                                book.media_type = idx;
+                                dirty = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.);
+                    ui.label(RichText::new("Content rating").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                        for (idx, name) in RATINGS.iter().enumerate() {
+                            let selected = book.rating.min(RATINGS.len() - 1) == idx;
+                            let (fg, bg) = rating_colors(idx);
+                            let btn = egui::Button::new(
+                                RichText::new(name.to_ascii_uppercase())
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if selected {
+                                        fg
+                                    } else {
+                                        fg.gamma_multiply(0.75)
+                                    }),
+                            )
+                            .fill(if selected {
+                                bg
+                            } else {
+                                ui.visuals().widgets.inactive.weak_bg_fill
+                            })
+                            .stroke(if selected {
+                                egui::Stroke::new(1.5, fg)
+                            } else {
+                                egui::Stroke::new(1., ui.visuals().window_stroke.color)
+                            })
+                            .corner_radius(5.);
+                            if ui.add(btn).clicked() {
+                                book.rating = idx;
+                                dirty = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.);
+                    ui.label(RichText::new("Tags").strong());
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut book.tags)
+                            .hint_text("Comedy, Adventure, Slice of life")
+                            .desired_width(ui.available_width()),
+                    );
+                    if focus {
+                        edit.request_focus();
+                    }
+                    if edit.changed() {
+                        dirty = true;
+                    }
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        close = true;
+                    }
+                    ui.weak("Separate tags with commas");
+                    let preview_tags: Vec<&str> = book
+                        .tags
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !preview_tags.is_empty() {
+                        ui.add_space(4.);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5., 5.);
+                            for t in preview_tags {
+                                egui::Frame::NONE
+                                    .fill(Color32::from_white_alpha(24))
+                                    .stroke(egui::Stroke::new(1., Color32::from_white_alpha(40)))
+                                    .corner_radius(4.)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(t).size(11.5));
+                                    });
+                            }
+                        });
+                    }
+                    ui.add_space(12.);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new("Done").fill(accent)).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.desktop.comics.runtime.editing_tags = None;
+            }
+        }
+        if let Some(folder) = self.desktop.comics.runtime.editing_collections.clone() {
+            let mut open = true;
+            let mut close = false;
+            let title = format!("Collections — {}", series_name(&folder));
+            let all = self.desktop.comics.all_collections();
+            let current = self.desktop.comics.series_collections(&folder);
+            let focus = std::mem::take(&mut self.desktop.comics.runtime.focus_input);
+            egui::Window::new(title)
+                .id(egui::Id::unique("lumo-series-collections-modal"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(320., 0.))
+                .show(ctx, |ui| {
+                    if all.is_empty() {
+                        ui.weak("No collections yet. Create one below.");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(200.)
+                            .show(ui, |ui| {
+                                for name in all {
+                                    let mut checked = current.iter().any(|v| v == &name);
+                                    if ui.checkbox(&mut checked, &name).changed() {
+                                        self.desktop
+                                            .comics
+                                            .set_series_collection(&folder, &name, checked);
+                                        dirty = true;
+                                    }
+                                }
+                            });
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("New collection").strong());
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(
+                                &mut self.desktop.comics.runtime.new_collection,
+                            )
+                            .hint_text("Colorized manga only")
+                            .desired_width((ui.available_width() - 68.).max(100.)),
+                        );
+                        if focus {
+                            edit.request_focus();
+                        }
+                        let enter =
+                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Create").clicked() || enter {
+                            let name =
+                                std::mem::take(&mut self.desktop.comics.runtime.new_collection);
+                            if self.desktop.comics.create_collection(&name, Some(&folder)) {
+                                dirty = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new("Done").fill(desktop::accent(ui)))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+            if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.desktop.comics.runtime.editing_collections = None;
+                self.desktop.comics.runtime.new_collection.clear();
+            }
+        }
+        if self.desktop.comics.runtime.creating_collection {
+            let mut open = true;
+            let mut close = false;
+            let focus = std::mem::take(&mut self.desktop.comics.runtime.focus_input);
+            egui::Window::new("New collection")
+                .id(egui::Id::unique("lumo-new-collection-modal"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(300., 0.))
+                .show(ctx, |ui| {
+                    ui.label("Collection name");
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.desktop.comics.runtime.new_collection)
+                            .hint_text("Colorized manga only")
+                            .desired_width(ui.available_width()),
+                    );
+                    if focus {
+                        edit.request_focus();
+                    }
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(10.);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new("Create").fill(desktop::accent(ui)))
+                            .clicked()
+                            || enter
+                        {
+                            let name =
+                                std::mem::take(&mut self.desktop.comics.runtime.new_collection);
+                            if self.desktop.comics.create_collection(&name, None) {
+                                dirty = true;
+                                close = true;
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.desktop.comics.runtime.creating_collection = false;
+                self.desktop.comics.runtime.new_collection.clear();
+            }
+        }
+        if dirty {
             self.save_library();
         }
     }
@@ -823,23 +1190,11 @@ impl Lumo {
                 }
             }
         }
-        details.push(format!(
-            "{} {}",
-            ids.len(),
-            if ids.len() == 1 {
-                "chapter"
-            } else {
-                "chapters"
-            }
-        ));
         let read = ids.iter().filter(|&&j| lib.mark(j).read).count();
         let pages = lib.series_pages(ids);
         let progress = pages.map_or(read as f32 / ids.len() as f32, |(done, total)| {
             done as f32 / total as f32
         });
-        if let Some((_, total)) = pages {
-            details.push(format!("{total} pages"));
-        }
         details.extend(
             book.tags
                 .split(',')
@@ -847,11 +1202,15 @@ impl Lumo {
                 .filter(|v| !v.is_empty())
                 .map(String::from),
         );
+        let media_type = book.media_type.min(TYPES.len() - 1);
+        let rating = book.rating.min(RATINGS.len() - 1);
+        let collection_count = lib.series_collections(folder).len();
         let chapter = if m.count > 0 {
             format!("{name}   ·   Page {} of {}", m.page + 1, m.count)
         } else {
             name
         };
+        let path_display = path.display().to_string();
         let top = r.top() + if compact { 12. } else { h * 0.10 };
         let mut body = ui.new_child(
             egui::UiBuilder::new()
@@ -891,8 +1250,39 @@ impl Lumo {
         )
         .on_hover_text(title);
         if !home {
+            let mut open_tags = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
+                // Permanent Type badge (MANGA / MANHWA / MANHUA / ONESHOT / COMIC)
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(44, 52, 60, 225))
+                    .stroke(egui::Stroke::new(1., Color32::from_white_alpha(38)))
+                    .corner_radius(4.)
+                    .inner_margin(egui::Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(TYPES[media_type].to_ascii_uppercase())
+                                .size(11.)
+                                .strong()
+                                .color(Color32::from_gray(225)),
+                        );
+                    });
+                // Permanent Content rating badge (SAFE / SUGGESTIVE / EROTICA / PORNOGRAPHIC)
+                let (rfg, rbg) = rating_colors(rating);
+                egui::Frame::NONE
+                    .fill(rbg)
+                    .stroke(egui::Stroke::new(1., rfg.gamma_multiply(0.35)))
+                    .corner_radius(4.)
+                    .inner_margin(egui::Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(RATINGS[rating].to_ascii_uppercase())
+                                .size(11.)
+                                .strong()
+                                .color(rfg),
+                        );
+                    });
+                let pen_reserve = 28.;
                 for value in details
                     .iter()
                     .flat_map(|s| s.split(','))
@@ -903,13 +1293,13 @@ impl Lumo {
                         .painter()
                         .layout_no_wrap(
                             value.into(),
-                            egui::FontId::proportional(12.),
+                            egui::FontId::proportional(11.5),
                             Color32::WHITE,
                         )
                         .size()
                         .x
                         + 14.;
-                    if width > ui.available_width() {
+                    if width + pen_reserve > ui.available_width() {
                         ui.label(RichText::new("…").color(Color32::WHITE))
                             .on_hover_text(details.join(" · "));
                         break;
@@ -917,13 +1307,38 @@ impl Lumo {
                     egui::Frame::NONE
                         .fill(Color32::from_white_alpha(27))
                         .stroke(egui::Stroke::new(1., Color32::from_white_alpha(44)))
-                        .corner_radius(5.)
+                        .corner_radius(4.)
                         .inner_margin(egui::Margin::symmetric(6, 3))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(value).size(12.).color(Color32::WHITE))
+                            ui.label(RichText::new(value).size(11.5).color(Color32::WHITE))
                         });
                 }
+                let (pen_rect, pen_res) = ui.allocate_exact_size(Vec2::splat(22.), Sense::click());
+                let pen_res = pen_res.on_hover_text("Edit tags, type & rating");
+                ui.painter().rect_filled(
+                    pen_rect,
+                    4.,
+                    if pen_res.hovered() {
+                        Color32::from_white_alpha(62)
+                    } else {
+                        Color32::from_white_alpha(24)
+                    },
+                );
+                ui.painter().rect_stroke(
+                    pen_rect,
+                    4.,
+                    egui::Stroke::new(1., Color32::from_white_alpha(44)),
+                    egui::StrokeKind::Inside,
+                );
+                draw_pen(ui.painter(), pen_rect.center(), Color32::WHITE);
+                if pen_res.clicked() {
+                    open_tags = true;
+                }
             });
+            if open_tags {
+                self.desktop.comics.runtime.editing_tags = Some(folder.to_owned());
+                self.desktop.comics.runtime.focus_input = true;
+            }
         }
         let y = r.top()
             + if home {
@@ -943,7 +1358,7 @@ impl Lumo {
             )
             .truncate(),
         )
-        .on_hover_text(path.display().to_string());
+        .on_hover_text(path_display);
         let accent = desktop::accent(ui);
         let (track, _) = ui.allocate_exact_size(Vec2::new(full.min(615.), 18.), Sense::hover());
         let bar = Rect::from_min_size(
@@ -1085,6 +1500,24 @@ impl Lumo {
                         book.status = status;
                         self.save_library();
                     }
+                    let col_label = if collection_count > 0 {
+                        format!("Collections ({collection_count})")
+                    } else {
+                        "Collections".into()
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(col_label))
+                                .min_size(Vec2::new(0., ui.spacing().interact_size.y))
+                                .corner_radius(6.),
+                        )
+                        .on_hover_text("Add to or create collections")
+                        .clicked()
+                    {
+                        self.desktop.comics.runtime.editing_collections = Some(folder.to_owned());
+                        self.desktop.comics.runtime.new_collection.clear();
+                        self.desktop.comics.runtime.focus_input = true;
+                    }
                 }
                 ui.menu_button(if full > 480. { "More actions" } else { "More" }, |ui| {
                     if full <= 355. {
@@ -1110,10 +1543,21 @@ impl Lumo {
                             }
                             self.save_library();
                         }
+                        if ui.button("Collections…").clicked() {
+                            self.desktop.comics.runtime.editing_collections =
+                                Some(folder.to_owned());
+                            self.desktop.comics.runtime.new_collection.clear();
+                            self.desktop.comics.runtime.focus_input = true;
+                            ui.close();
+                        }
+                        if ui.button("Edit tags…").clicked() {
+                            self.desktop.comics.runtime.editing_tags = Some(folder.to_owned());
+                            self.desktop.comics.runtime.focus_input = true;
+                            ui.close();
+                        }
+                        ui.separator();
                     }
 
-                    self.edit_labels(ui, folder);
-                    ui.separator();
                     self.hidden_menu(ui, folder);
                     ui.separator();
                     if ui.button("Jump to chapter").clicked() {
@@ -1759,4 +2203,43 @@ fn series_progress_weights_pages() {
     assert_eq!(lib.series_pages(&[0, 1]), Some((46, 60)));
     lib.index("c.cbz".into());
     assert_eq!(lib.series_pages(&[0, 1, 2]), None);
+}
+
+#[test]
+fn tags_type_rating_and_collections_persist() {
+    let mut lib = Library::default();
+    let folder = PathBuf::from("Manga/Solo");
+    lib.index(folder.join("01.cbz"));
+    let book = lib.runtime.data.series.entry(folder.clone()).or_default();
+    book.media_type = 1; // Manhwa
+    book.rating = 1; // Suggestive
+    book.tags = "Action, Fantasy".into();
+
+    assert!(lib.create_collection("Colorized manga only", Some(&folder)));
+    assert!(lib.create_collection("Empty shelf", None));
+    assert!(!lib.create_collection("   ", None));
+    assert_eq!(
+        lib.all_collections(),
+        BTreeSet::from(["Colorized manga only".into(), "Empty shelf".into()])
+    );
+    assert_eq!(lib.collection_count("Colorized manga only"), 1);
+    assert_eq!(lib.collection_count("Empty shelf"), 0);
+
+    let mut restored = Library::default();
+    restored.parse(&lib.serialize());
+    restored.index(folder.join("01.cbz"));
+    let saved = restored.book(&folder);
+    assert_eq!(saved.media_type, 1);
+    assert_eq!(saved.rating, 1);
+    assert_eq!(saved.tags, "Action, Fantasy");
+    assert_eq!(
+        restored.series_collections(&folder),
+        vec!["Colorized manga only"]
+    );
+    assert!(restored.all_collections().contains("Empty shelf"));
+
+    restored.list = "Colorized manga only".into();
+    restored.delete_collection("Colorized manga only");
+    assert!(restored.series_collections(&folder).is_empty());
+    assert!(restored.list.is_empty());
 }
