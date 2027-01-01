@@ -97,7 +97,7 @@ impl Lumo {
             .show(|ui| {
                 popup_frame(ui, 152., |ui, w| {
                     for (i, &label) in labels.iter().enumerate() {
-                        if popup_row(ui, label, Some(home.sort == i), None, w).clicked() {
+                        if popup_select_row(ui, label, home.sort == i, w).clicked() {
                             picked = Some(i);
                         }
                     }
@@ -747,11 +747,10 @@ impl Lumo {
                                         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                                         .show(|ui| {
                                             popup_frame(ui, 136., |ui, w| {
-                                                if popup_row(
+                                                if popup_select_row(
                                                     ui,
                                                     "All ratings",
-                                                    Some(rating_filter.is_none()),
-                                                    None,
+                                                    rating_filter.is_none(),
                                                     w,
                                                 )
                                                 .clicked()
@@ -760,11 +759,10 @@ impl Lumo {
                                                 }
                                                 for (i, name) in series::RATINGS.iter().enumerate()
                                                 {
-                                                    if popup_row(
+                                                    if popup_select_row(
                                                         ui,
                                                         name,
-                                                        Some(rating_filter == Some(i)),
-                                                        None,
+                                                        rating_filter == Some(i),
                                                         w,
                                                     )
                                                     .clicked()
@@ -795,11 +793,10 @@ impl Lumo {
                                         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                                         .show(|ui| {
                                             popup_frame(ui, 128., |ui, w| {
-                                                if popup_row(
+                                                if popup_select_row(
                                                     ui,
                                                     "All types",
-                                                    Some(type_filter.is_none()),
-                                                    None,
+                                                    type_filter.is_none(),
                                                     w,
                                                 )
                                                 .clicked()
@@ -807,11 +804,10 @@ impl Lumo {
                                                     next_type = Some(None);
                                                 }
                                                 for (i, name) in series::TYPES.iter().enumerate() {
-                                                    if popup_row(
+                                                    if popup_select_row(
                                                         ui,
                                                         name,
-                                                        Some(type_filter == Some(i)),
-                                                        None,
+                                                        type_filter == Some(i),
                                                         w,
                                                     )
                                                     .clicked()
@@ -848,11 +844,10 @@ impl Lumo {
                                                     egui::ScrollArea::vertical()
                                                         .max_height(220.)
                                                         .show(ui, |ui| {
-                                                            if popup_row(
+                                                            if popup_select_row(
                                                                 ui,
                                                                 "All tags",
-                                                                Some(selected.is_empty()),
-                                                                None,
+                                                                selected.is_empty(),
                                                                 w,
                                                             )
                                                             .clicked()
@@ -860,11 +855,10 @@ impl Lumo {
                                                                 next_tag = Some(String::new());
                                                             }
                                                             for name in tags {
-                                                                if popup_row(
+                                                                if popup_select_row(
                                                                     ui,
                                                                     &name,
-                                                                    Some(selected == name),
-                                                                    None,
+                                                                    selected == name,
                                                                     w,
                                                                 )
                                                                 .clicked()

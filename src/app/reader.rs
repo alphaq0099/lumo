@@ -29,7 +29,7 @@ fn choice(ui: &mut Ui, title: &str, value: &mut usize, options: &[&str]) {
         .show(|ui| {
             popup_frame(ui, btn.rect.width().max(130.) - 12., |ui, w| {
                 for (i, &opt) in options.iter().enumerate() {
-                    if popup_row(ui, opt, Some(*value == i), None, w).clicked() {
+                    if popup_select_row(ui, opt, *value == i, w).clicked() {
                         picked = Some(i);
                     }
                 }
@@ -239,6 +239,53 @@ pub(super) fn popup_row(
             ui.visuals().weak_text_color(),
         );
     }
+    resp
+}
+
+pub(super) fn popup_select_row(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 28.), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(r, 5., ui.visuals().widgets.hovered.weak_bg_fill);
+    } else if selected {
+        ui.painter()
+            .rect_filled(r, 5., desktop::accent(ui).gamma_multiply(0.12));
+    }
+    let accent = desktop::accent(ui);
+    if selected {
+        desktop::glyph(
+            ui,
+            r.left_center() + Vec2::new(15., 0.),
+            Icon::Check,
+            13.,
+            accent,
+        );
+    }
+    let text_x = r.left() + 30.;
+    ui.painter()
+        .with_clip_rect(
+            Rect::from_min_max(
+                Pos2::new(text_x, r.top()),
+                Pos2::new(r.right() - 8., r.bottom()),
+            )
+            .intersect(ui.clip_rect()),
+        )
+        .text(
+            Pos2::new(text_x, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            if selected && !resp.hovered() {
+                accent
+            } else {
+                ui.visuals().text_color()
+            },
+        );
     resp
 }
 
@@ -782,7 +829,11 @@ impl Lumo {
                                     );
                                 }
                                 let ids = self.desktop.comics.chapters(&folder);
-                                let mut desc = format!("{} chapters", ids.len());
+                                let mut desc = format!(
+                                    "{} chapter{}",
+                                    ids.len(),
+                                    if ids.len() == 1 { "" } else { "s" }
+                                );
                                 if let Some(n) = self.desktop.comics.page_total(&ids) {
                                     desc.push_str(&format!(" · {n} pages"));
                                 }

@@ -293,8 +293,8 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 80.).max(48.);
             let (r, response) =
-                ui.allocate_exact_size(Vec2::new(width, 34.), Sense::click_and_drag());
-            let y = r.bottom() - 6.;
+                ui.allocate_exact_size(Vec2::new(width, 40.), Sense::click_and_drag());
+            let y = r.bottom() - 9.;
             let x = r.left() + GUTTER;
             let w = width - GUTTER - 4.;
             if let Some(pos) = response.interact_pointer_pos() {
@@ -317,7 +317,7 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
                 "Vibrance" | "Saturation" => ([68, 158, 181], [219, 123, 94]),
                 _ => ([52, 58, 66], [52, 58, 66]),
             };
-            let track_h = 8.5;
+            let track_h = 6.5;
             let track_rect = Rect::from_min_max(
                 Pos2::new(x, y - track_h * 0.5),
                 Pos2::new(x + w, y + track_h * 0.5),
@@ -358,7 +358,7 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
                 );
                 paint.rect_filled(fill_rect, track_h * 0.5, accent(ui));
             }
-            let handle = Rect::from_center_size(Pos2::new(knob_x, y), Vec2::new(12., 18.));
+            let handle = Rect::from_center_size(Pos2::new(knob_x, y), Vec2::new(11., 15.));
             let active = response.hovered() || response.dragged();
             paint.rect_filled(handle, 4., ui.visuals().panel_fill);
             paint.rect_stroke(

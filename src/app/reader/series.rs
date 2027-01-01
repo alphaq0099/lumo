@@ -929,10 +929,10 @@ impl Lumo {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
                 popup_frame(ui, 134., |ui, w| {
-                    if popup_row(ui, "Oldest first", Some(!desc), None, w).clicked() {
+                    if popup_select_row(ui, "Oldest first", !desc, w).clicked() {
                         picked = Some(false);
                     }
-                    if popup_row(ui, "Newest first", Some(desc), None, w).clicked() {
+                    if popup_select_row(ui, "Newest first", desc, w).clicked() {
                         picked = Some(true);
                     }
                 });
@@ -967,7 +967,7 @@ impl Lumo {
                     &mut closed,
                 );
             });
-        closed || modal.should_close()
+        closed || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))
     }
     pub(super) fn reader_modals(&mut self, ctx: &egui::Context) {
         let mut dirty = false;
@@ -1446,7 +1446,7 @@ impl Lumo {
                         });
                 },
                 |ui, w| {
-                    let h = (ctx.content_rect().height() - 220.).clamp(210., 360.);
+                    let h = (ctx.content_rect().height() - 190.).clamp(260., 430.);
                     let show_sidebar = w >= 520.;
                     ui.horizontal_top(|ui| {
                         ui.set_height(h);
@@ -1489,159 +1489,178 @@ impl Lumo {
                         };
                         let adv = &mut self.desktop.comics.runtime.advanced;
                         let tag_q = &mut self.desktop.comics.runtime.adv_tag_query;
-                        egui::ScrollArea::vertical()
-                            .id_salt(("adv-body", tab))
-                            .max_height(h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.set_width((right_w - 8.).max(1.));
-                                ui.spacing_mut().item_spacing.y = 6.;
-                                if tab == 0 || tab == 1 {
-                                    desktop::card(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new("Type")
-                                                .family(desktop::heading_font())
-                                                .strong(),
-                                        );
-                                        ui.separator();
-                                        ui.add_space(2.);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                            for (i, name) in TYPES.iter().enumerate() {
-                                                filter_chip(ui, name, &mut adv.type_state[i]);
-                                            }
-                                        });
-                                        ui.add_space(2.);
-                                    });
-                                    desktop::card(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new("Content rating")
-                                                .family(desktop::heading_font())
-                                                .strong(),
-                                        );
-                                        ui.separator();
-                                        ui.add_space(2.);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                            for (i, name) in RATINGS.iter().enumerate() {
-                                                filter_chip(ui, name, &mut adv.rating_state[i]);
-                                            }
-                                        });
-                                        ui.add_space(2.);
-                                    });
-                                }
-                                if tab == 0 || tab == 3 {
-                                    desktop::card(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new("Chapter range")
-                                                .family(desktop::heading_font())
-                                                .strong(),
-                                        );
-                                        ui.separator();
-                                        ui.add_space(2.);
-                                        ui.horizontal(|ui| {
-                                            ui.label("Min");
-                                            ui.add_sized(
-                                                [72., 28.],
-                                                egui::TextEdit::singleline(&mut adv.min_chapters)
-                                                    .hint_text("Any")
-                                                    .align(egui::Align2::LEFT_CENTER),
-                                            );
-                                            ui.add_space(12.);
-                                            ui.label("Max");
-                                            ui.add_sized(
-                                                [72., 28.],
-                                                egui::TextEdit::singleline(&mut adv.max_chapters)
-                                                    .hint_text("Any")
-                                                    .align(egui::Align2::LEFT_CENTER),
-                                            );
-                                        });
-                                        ui.add_space(4.);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(5., 5.);
-                                            for (lbl, lo, hi) in [
-                                                ("Any", "", ""),
-                                                ("1–10", "1", "10"),
-                                                ("11–50", "11", "50"),
-                                                ("50+", "50", ""),
-                                                ("100+", "100", ""),
-                                            ] {
-                                                let selected = adv.min_chapters.trim() == lo
-                                                    && adv.max_chapters.trim() == hi;
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(lbl).size(11.5),
-                                                        )
-                                                        .selected(selected)
-                                                        .corner_radius(5.),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    adv.min_chapters = lo.into();
-                                                    adv.max_chapters = hi.into();
-                                                }
-                                            }
-                                        });
-                                        ui.add_space(2.);
-                                    });
-                                }
-                                if tab == 0 || tab == 2 {
-                                    desktop::card(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            let body_w = (right_w - 6.).max(1.);
+                            ui.set_width(body_w);
+                            ui.set_max_width(body_w);
+                            ui.set_min_height(h);
+                            ui.spacing_mut().scroll.floating = true;
+                            ui.spacing_mut().scroll.floating_allocated_width = 0.;
+                            ui.spacing_mut().scroll.floating_width = 5.;
+                            ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+                            ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                            egui::ScrollArea::vertical()
+                                .id_salt(("adv-body", tab))
+                                .max_height(h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let card_w = (body_w - 10.).max(1.);
+                                    ui.set_width(card_w);
+                                    ui.spacing_mut().item_spacing.y = 6.;
+                                    if tab == 0 || tab == 1 {
+                                        desktop::card(ui, |ui| {
+                                            ui.set_width((card_w - 12.).max(1.));
                                             ui.label(
-                                                RichText::new("Tags")
+                                                RichText::new("Type")
                                                     .family(desktop::heading_font())
                                                     .strong(),
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.add_sized(
-                                                        [145., 24.],
-                                                        egui::TextEdit::singleline(tag_q)
-                                                            .hint_text("Filter tags…")
-                                                            .align(egui::Align2::LEFT_CENTER),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                        ui.separator();
-                                        let ql = tag_q.trim().to_lowercase();
-                                        let shown_tags: Vec<_> = all_tags
-                                            .iter()
-                                            .filter(|t| {
-                                                ql.is_empty() || t.to_lowercase().contains(&ql)
-                                            })
-                                            .cloned()
-                                            .collect();
-                                        if shown_tags.is_empty() {
-                                            ui.weak(if all_tags.is_empty() {
-                                                "No tags added to your series yet."
-                                            } else {
-                                                "No matching tags."
-                                            });
-                                        } else {
+                                            ui.separator();
                                             ui.add_space(2.);
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                                for name in shown_tags {
-                                                    let entry = adv
-                                                        .tag_state
-                                                        .entry(name.clone())
-                                                        .or_insert(0);
-                                                    filter_chip(ui, &name, entry);
+                                                for (i, name) in TYPES.iter().enumerate() {
+                                                    filter_chip(ui, name, &mut adv.type_state[i]);
                                                 }
                                             });
                                             ui.add_space(2.);
-                                        }
-                                    });
-                                }
-                            });
+                                        });
+                                        desktop::card(ui, |ui| {
+                                            ui.set_width((card_w - 12.).max(1.));
+                                            ui.label(
+                                                RichText::new("Content rating")
+                                                    .family(desktop::heading_font())
+                                                    .strong(),
+                                            );
+                                            ui.separator();
+                                            ui.add_space(2.);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                                for (i, name) in RATINGS.iter().enumerate() {
+                                                    filter_chip(ui, name, &mut adv.rating_state[i]);
+                                                }
+                                            });
+                                            ui.add_space(2.);
+                                        });
+                                    }
+                                    if tab == 0 || tab == 3 {
+                                        desktop::card(ui, |ui| {
+                                            ui.set_width((card_w - 12.).max(1.));
+                                            ui.label(
+                                                RichText::new("Chapter range")
+                                                    .family(desktop::heading_font())
+                                                    .strong(),
+                                            );
+                                            ui.separator();
+                                            ui.add_space(2.);
+                                            ui.horizontal(|ui| {
+                                                ui.label("Min");
+                                                ui.add_sized(
+                                                    [72., 28.],
+                                                    egui::TextEdit::singleline(
+                                                        &mut adv.min_chapters,
+                                                    )
+                                                    .hint_text("Any")
+                                                    .align(egui::Align2::LEFT_CENTER),
+                                                );
+                                                ui.add_space(12.);
+                                                ui.label("Max");
+                                                ui.add_sized(
+                                                    [72., 28.],
+                                                    egui::TextEdit::singleline(
+                                                        &mut adv.max_chapters,
+                                                    )
+                                                    .hint_text("Any")
+                                                    .align(egui::Align2::LEFT_CENTER),
+                                                );
+                                            });
+                                            ui.add_space(4.);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(5., 5.);
+                                                for (lbl, lo, hi) in [
+                                                    ("Any", "", ""),
+                                                    ("1–10", "1", "10"),
+                                                    ("11–50", "11", "50"),
+                                                    ("50+", "50", ""),
+                                                    ("100+", "100", ""),
+                                                ] {
+                                                    let selected = adv.min_chapters.trim() == lo
+                                                        && adv.max_chapters.trim() == hi;
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(lbl).size(11.5),
+                                                            )
+                                                            .selected(selected)
+                                                            .corner_radius(5.),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        adv.min_chapters = lo.into();
+                                                        adv.max_chapters = hi.into();
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(2.);
+                                        });
+                                    }
+                                    if tab == 0 || tab == 2 {
+                                        desktop::card(ui, |ui| {
+                                            ui.set_width((card_w - 12.).max(1.));
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("Tags")
+                                                        .family(desktop::heading_font())
+                                                        .strong(),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add_sized(
+                                                            [145., 24.],
+                                                            egui::TextEdit::singleline(tag_q)
+                                                                .hint_text("Filter tags…")
+                                                                .align(egui::Align2::LEFT_CENTER),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.separator();
+                                            let ql = tag_q.trim().to_lowercase();
+                                            let shown_tags: Vec<_> = all_tags
+                                                .iter()
+                                                .filter(|t| {
+                                                    ql.is_empty() || t.to_lowercase().contains(&ql)
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            if shown_tags.is_empty() {
+                                                ui.weak(if all_tags.is_empty() {
+                                                    "No tags added to your series yet."
+                                                } else {
+                                                    "No matching tags."
+                                                });
+                                            } else {
+                                                ui.add_space(2.);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        Vec2::new(6., 6.);
+                                                    for name in shown_tags {
+                                                        let entry = adv
+                                                            .tag_state
+                                                            .entry(name.clone())
+                                                            .or_insert(0);
+                                                        filter_chip(ui, &name, entry);
+                                                    }
+                                                });
+                                                ui.add_space(2.);
+                                            }
+                                        });
+                                    }
+                                });
+                        });
                     });
                 },
                 |ui| {
@@ -2088,9 +2107,7 @@ impl Lumo {
                         .show(|ui| {
                             popup_frame(ui, 144., |ui, w| {
                                 for (idx, &name) in STATUS.iter().enumerate() {
-                                    if popup_row(ui, name, Some(cur_status == idx), None, w)
-                                        .clicked()
-                                    {
+                                    if popup_select_row(ui, name, cur_status == idx, w).clicked() {
                                         picked_status = Some(idx);
                                     }
                                 }
@@ -2235,11 +2252,23 @@ impl Lumo {
                                         }
                                         let enter = (edit.has_focus() || edit.lost_focus())
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let add_accent = desktop::accent(ui);
+                                        let add_ink = if add_accent.r() as u32 * 3
+                                            + add_accent.g() as u32 * 6
+                                            + add_accent.b() as u32
+                                            > 1400
+                                        {
+                                            Color32::from_rgb(10, 23, 34)
+                                        } else {
+                                            Color32::WHITE
+                                        };
                                         let add_btn = ui.add_sized(
                                             [53., 28.],
-                                            egui::Button::new("Add")
-                                                .fill(desktop::accent(ui))
-                                                .corner_radius(5.),
+                                            egui::Button::new(
+                                                RichText::new("Add").strong().color(add_ink),
+                                            )
+                                            .fill(add_accent)
+                                            .corner_radius(5.),
                                         );
                                         if add_btn.clicked() || enter {
                                             let new_name = self
@@ -2541,8 +2570,7 @@ impl Lumo {
                         .show(|ui| {
                             popup_frame(ui, 144., |ui, w| {
                                 for (j, &name) in FILTER.iter().enumerate() {
-                                    if popup_row(ui, name, Some(rt.filter == j), None, w).clicked()
-                                    {
+                                    if popup_select_row(ui, name, rt.filter == j, w).clicked() {
                                         next_f = Some(j);
                                     }
                                 }
@@ -2991,10 +3019,12 @@ fn ui_modal_inner(
     closed: &mut bool,
 ) {
     outer.set_width(w);
+    outer.set_max_width(w);
     outer.spacing_mut().button_padding = Vec2::new(10., 5.);
     outer.spacing_mut().interact_size.y = 26.;
     outer.spacing_mut().item_spacing = Vec2::new(8., 6.);
     outer.horizontal(|ui| {
+        ui.set_width(w);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             ui.label(
@@ -3015,7 +3045,11 @@ fn ui_modal_inner(
     });
     outer.separator();
     outer.add_space(2.);
-    body(outer, w);
+    outer.vertical(|ui| {
+        ui.set_width(w);
+        ui.set_max_width(w);
+        body(ui, w);
+    });
     outer.add_space(4.);
     let (_, divider) = outer.allocate_space(Vec2::new(w, 1.));
     outer.painter().hline(
@@ -3025,6 +3059,7 @@ fn ui_modal_inner(
     );
     outer.add_space(2.);
     outer.horizontal(|ui| {
+        ui.set_width(w);
         if footer(ui) {
             *closed = true;
         }
