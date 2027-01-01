@@ -90,6 +90,21 @@ pub(super) fn draw_list_icon(painter: &egui::Painter, center: Pos2, color: Color
     }
 }
 
+pub(super) fn draw_search_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let c = center + Vec2::new(-1.1, -1.1);
+    let stroke = egui::Stroke::new(1.4, color);
+    painter.circle_stroke(c, 4.3, stroke);
+    painter.line_segment([c + Vec2::new(3.1, 3.1), c + Vec2::new(6.2, 6.2)], stroke);
+}
+
+pub(super) fn accent_ink(accent: Color32) -> Color32 {
+    if accent.r() as u32 * 3 + accent.g() as u32 * 6 + accent.b() as u32 > 1400 {
+        Color32::from_rgb(16, 20, 28)
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub(super) fn dropdown_button(
     ui: &mut Ui,
     label: &str,
@@ -638,6 +653,9 @@ impl Lumo {
     }
 
     pub(super) fn reader_back(&mut self) {
+        if self.desktop.comics.close_modal() {
+            return;
+        }
         if !self.desktop.shelf {
             self.remember_page();
             self.leave_layout();
@@ -1615,6 +1633,25 @@ impl Library {
     }
     pub(super) fn toggle_advanced(&mut self) {
         self.runtime.advanced_open = !self.runtime.advanced_open;
+        if self.runtime.advanced_open {
+            self.runtime.adv_focus = true;
+        }
+    }
+    pub(super) fn close_modal(&mut self) -> bool {
+        let rt = &mut self.runtime;
+        if rt.editing_tags.take().is_some()
+            || rt.editing_collections.take().is_some()
+            || rt.adding_to_collection.take().is_some()
+            || std::mem::take(&mut rt.creating_collection)
+            || std::mem::take(&mut rt.advanced_open)
+        {
+            rt.new_collection.clear();
+            rt.add_series_query.clear();
+            rt.add_series_status = 0;
+            true
+        } else {
+            false
+        }
     }
     pub(super) fn is_hidden(&self, path: &Path) -> bool {
         self.hidden.iter().any(|h| path.starts_with(h))

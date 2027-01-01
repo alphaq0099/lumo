@@ -114,20 +114,19 @@ fn cycle_tri_state(v: &mut i8) {
         _ => 0,
     };
 }
-fn filter_chip(ui: &mut Ui, label: &str, state: &mut i8) {
-    let accent = desktop::accent(ui);
+fn filter_chip_dot(ui: &mut Ui, label: &str, dot: Option<Color32>, state: &mut i8) {
     let (prefix, fg, bg, stroke) = match *state {
         1 => (
             "+ ",
-            Color32::from_rgb(56, 211, 132),
+            Color32::from_rgb(66, 214, 146),
             Color32::from_rgba_unmultiplied(24, 58, 44, 225),
-            Color32::from_rgb(56, 211, 132),
+            Color32::from_rgb(66, 214, 146).gamma_multiply(0.7),
         ),
         -1 => (
             "− ",
-            Color32::from_rgb(255, 102, 102),
+            Color32::from_rgb(255, 118, 118),
             Color32::from_rgba_unmultiplied(70, 24, 28, 225),
-            Color32::from_rgb(255, 102, 102),
+            Color32::from_rgb(255, 118, 118).gamma_multiply(0.7),
         ),
         _ => (
             "",
@@ -136,18 +135,87 @@ fn filter_chip(ui: &mut Ui, label: &str, state: &mut i8) {
             ui.visuals().window_stroke.color,
         ),
     };
-    let _ = accent;
-    let btn = egui::Button::new(
-        RichText::new(format!("{prefix}{label}"))
-            .size(11.5)
-            .color(fg),
-    )
-    .fill(bg)
-    .stroke(egui::Stroke::new(1., stroke))
-    .corner_radius(5.);
-    if ui.add(btn).clicked() {
+    let text = format!("{prefix}{label}");
+    let font = egui::FontId::proportional(12.);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), fg)
+        .size()
+        .x;
+    let dot_space = if dot.is_some() && *state == 0 {
+        12.
+    } else {
+        0.
+    };
+    let (r, resp) =
+        ui.allocate_exact_size(Vec2::new(text_w + 18. + dot_space, 26.), Sense::click());
+    let fill = if resp.hovered() && *state == 0 {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        bg
+    };
+    ui.painter().rect_filled(r, 6., fill);
+    ui.painter().rect_stroke(
+        r,
+        6.,
+        egui::Stroke::new(1., stroke),
+        egui::StrokeKind::Inside,
+    );
+    let mut tx = r.left() + 9.;
+    if let Some(d) = dot
+        && *state == 0
+    {
+        ui.painter()
+            .circle_filled(Pos2::new(tx + 3., r.center().y), 3.4, d);
+        tx += dot_space;
+    }
+    ui.painter().text(
+        Pos2::new(tx, r.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        fg,
+    );
+    if resp.clicked() {
         cycle_tri_state(state);
     }
+}
+fn filter_chip(ui: &mut Ui, label: &str, state: &mut i8) {
+    filter_chip_dot(ui, label, None, state);
+}
+fn title_word_suggestions(titles: &[String], query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut prefix = Vec::new();
+    let mut other = Vec::new();
+    for title in titles {
+        for raw in title.split(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '-' | '_' | ':' | '/' | '(' | ')' | '[' | ']' | ',' | '.')
+        }) {
+            let w = raw.trim();
+            if w.len() < 2 {
+                continue;
+            }
+            let wl = w.to_lowercase();
+            if wl == q || !wl.contains(&q) || !seen.insert(wl.clone()) {
+                continue;
+            }
+            if wl.starts_with(&q) {
+                prefix.push(w.to_owned());
+            } else {
+                other.push(w.to_owned());
+            }
+        }
+    }
+    prefix.sort_by_key(|a| (a.len(), a.to_lowercase()));
+    other.sort_by_key(|a| (a.len(), a.to_lowercase()));
+    prefix.extend(other);
+    prefix.truncate(8);
+    prefix
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -236,11 +304,12 @@ pub(super) struct Runtime {
     pub(super) col_creating: bool,
     pub(super) col_new_name: String,
     pub(super) add_series_query: String,
+    pub(super) add_series_status: usize,
     pub(super) focus_input: bool,
     pub(super) advanced: AdvancedFilter,
     pub(super) advanced_open: bool,
-    pub(super) adv_tab: usize,
-    pub(super) adv_tag_query: String,
+    pub(super) adv_show_all_tags: bool,
+    pub(super) adv_focus: bool,
 }
 #[derive(Default, Debug)]
 struct Info {
@@ -1316,86 +1385,615 @@ impl Lumo {
         }
         if let Some(col_name) = self.desktop.comics.runtime.adding_to_collection.clone() {
             let series_list = self.desktop.comics.filtered_series(false);
-            let selected_count = self.desktop.comics.collection_count(&col_name);
+            let status_filter = self.desktop.comics.runtime.add_series_status;
             let mut add_query = self.desktop.comics.runtime.add_series_query.clone();
             let ql = add_query.trim().to_lowercase();
-            let closed = Self::modal_shell(
-                ctx,
-                "lumo-add-to-collection-modal",
-                "Add series",
-                Some(&col_name),
-                460.,
-                |ui| {
-                    ui.add_sized(
-                        [180., 26.],
-                        egui::TextEdit::singleline(&mut add_query)
-                            .hint_text("Filter series…")
-                            .align(egui::Align2::LEFT_CENTER),
-                    );
-                },
-                |ui, w| {
-                    let matching: Vec<_> = series_list
+            let members: Vec<PathBuf> = series_list
+                .iter()
+                .filter(|p| {
+                    self.desktop
+                        .comics
+                        .series_collections(p)
                         .iter()
-                        .filter(|p| ql.is_empty() || series_name(p).to_lowercase().contains(&ql))
-                        .cloned()
-                        .collect();
-                    desktop::card(ui, |ui| {
-                        let inner_w = (w - 10.).max(1.);
-                        ui.set_width(inner_w);
-                        if matching.is_empty() {
-                            ui.add_space(10.);
-                            ui.weak(if series_list.is_empty() {
-                                "No series in your library yet."
-                            } else {
-                                "No matching series."
-                            });
-                            ui.add_space(10.);
-                        } else {
-                            egui::ScrollArea::vertical()
-                                .max_height(300.)
-                                .show(ui, |ui| {
-                                    for folder in matching {
-                                        let ch_count = self.desktop.comics.chapters(&folder).len();
-                                        let member = self
-                                            .desktop
-                                            .comics
-                                            .series_collections(&folder)
-                                            .iter()
-                                            .any(|v| v == &col_name);
-                                        let trailing = format!("{ch_count} ch.");
-                                        if popup_row(
-                                            ui,
-                                            series_name(&folder),
-                                            Some(member),
-                                            Some(&trailing),
-                                            inner_w,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.desktop
-                                                .comics
-                                                .set_series_collection(&folder, &col_name, !member);
-                                            dirty = true;
+                        .any(|v| v == &col_name)
+                })
+                .cloned()
+                .collect();
+            let filtered: Vec<PathBuf> = series_list
+                .iter()
+                .filter(|p| {
+                    if status_filter != 0
+                        && self.desktop.comics.book(p).status.min(5) != status_filter
+                    {
+                        return false;
+                    }
+                    ql.is_empty() || series_name(p).to_lowercase().contains(&ql)
+                })
+                .cloned()
+                .collect();
+            let mut toggle: Option<(PathBuf, bool)> = None;
+            let mut clear_all = false;
+            let mut next_status = status_filter;
+            let mut close = false;
+            let modal_w = (ctx.content_rect().width() - 48.).clamp(380., 760.);
+            let pane_h = (ctx.content_rect().height() - 180.).clamp(300., 460.);
+            let split = modal_w >= 580.;
+            let modal = egui::Modal::new(egui::Id::unique("lumo-add-to-collection-modal"))
+                .backdrop_color(Color32::from_black_alpha(64))
+                .frame(
+                    egui::Frame::window(&ctx.global_style())
+                        .inner_margin(egui::Margin::ZERO)
+                        .corner_radius(12.),
+                )
+                .show(ctx, |outer| {
+                    outer.set_width(modal_w);
+                    outer.set_max_width(modal_w);
+                    outer.spacing_mut().item_spacing = Vec2::ZERO;
+                    let accent = desktop::accent(outer);
+                    // Header
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin {
+                            left: 20,
+                            right: 16,
+                            top: 15,
+                            bottom: 13,
+                        })
+                        .show(outer, |ui| {
+                            ui.set_width(modal_w - 36.);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.;
+                                ui.label(
+                                    RichText::new("Curate collection")
+                                        .family(desktop::heading_font())
+                                        .size(17.),
+                                );
+                                egui::Frame::NONE
+                                    .fill(accent.gamma_multiply(0.16))
+                                    .stroke(egui::Stroke::new(1., accent.gamma_multiply(0.35)))
+                                    .corner_radius(12.)
+                                    .inner_margin(egui::Margin::symmetric(9, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&col_name)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(accent),
+                                        );
+                                    });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if desktop::tool(ui, Icon::Close, "Close", false, 28.) {
+                                            close = true;
                                         }
-                                    }
+                                    },
+                                );
+                            });
+                        });
+                    let (_, hdiv) = outer.allocate_space(Vec2::new(modal_w, 1.));
+                    outer
+                        .painter()
+                        .hline(hdiv.x_range(), hdiv.center().y, outer.visuals().window_stroke);
+                    // Split workbench
+                    let left_w = if split { (modal_w * 0.63).round() } else { modal_w };
+                    let right_w = if split { modal_w - left_w - 1. } else { modal_w };
+                    outer.horizontal_top(|ui| {
+                        ui.set_width(modal_w);
+                        ui.set_height(pane_h);
+                        // Left pane: Search + Status pills + 3-column poster grid
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::same(16))
+                            .show(ui, |ui| {
+                                let lw = (left_w - 32.).max(120.);
+                                ui.set_width(lw);
+                                ui.set_height(pane_h - 32.);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 10.;
+                                    // Search box with icon
+                                    egui::Frame::NONE
+                                        .fill(ui.visuals().extreme_bg_color)
+                                        .stroke(ui.visuals().window_stroke)
+                                        .corner_radius(8.)
+                                        .inner_margin(egui::Margin::symmetric(10, 0))
+                                        .show(ui, |ui| {
+                                            ui.set_width(lw - 20.);
+                                            ui.set_height(32.);
+                                            ui.horizontal_centered(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 7.;
+                                                let (ir, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(16.),
+                                                    Sense::hover(),
+                                                );
+                                                draw_search_icon(
+                                                    ui.painter(),
+                                                    ir.center(),
+                                                    ui.visuals().weak_text_color(),
+                                                );
+                                                ui.add_sized(
+                                                    [(lw - 50.).max(60.), 26.],
+                                                    egui::TextEdit::singleline(&mut add_query)
+                                                        .frame(egui::Frame::NONE)
+                                                        .hint_text("Search covers…")
+                                                        .align(egui::Align2::LEFT_CENTER),
+                                                );
+                                            });
+                                        });
+                                    // Status pills: All, Reading, Completed, Plan to read, On hold, Dropped
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                        for (code, label) in [
+                                            (0usize, "All"),
+                                            (1, "Reading"),
+                                            (2, "Completed"),
+                                            (4, "Plan to read"),
+                                            (3, "On hold"),
+                                            (5, "Dropped"),
+                                        ] {
+                                            let active = next_status == code;
+                                            let btn = egui::Button::new(
+                                                RichText::new(label).size(11.5).color(if active {
+                                                    accent
+                                                } else {
+                                                    ui.visuals().text_color()
+                                                }),
+                                            )
+                                            .fill(if active {
+                                                accent.gamma_multiply(0.18)
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .stroke(egui::Stroke::new(
+                                                1.,
+                                                if active {
+                                                    accent.gamma_multiply(0.6)
+                                                } else {
+                                                    ui.visuals().window_stroke.color
+                                                },
+                                            ))
+                                            .corner_radius(12.)
+                                            .min_size(Vec2::new(0., 25.));
+                                            if ui.add(btn).clicked() {
+                                                next_status = code;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(2.);
+                                    // 3-column poster grid
+                                    ui.spacing_mut().scroll.floating = true;
+                                    ui.spacing_mut().scroll.floating_allocated_width = 0.;
+                                    ui.spacing_mut().scroll.floating_width = 5.;
+                                    ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+                                    ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("curate-poster-grid")
+                                        .max_height((pane_h - 134.).max(120.))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            if filtered.is_empty() {
+                                                ui.add_space(24.);
+                                                ui.vertical_centered(|ui| {
+                                                    ui.weak(if series_list.is_empty() {
+                                                        "No series in your library yet."
+                                                    } else {
+                                                        "No series match this filter."
+                                                    });
+                                                });
+                                                return;
+                                            }
+                                            let cols = if lw >= 320. { 3 } else { 2 };
+                                            let gap = 12.;
+                                            let card_w = ((lw - gap * (cols as f32 - 1.) - 12.)
+                                                / cols as f32)
+                                                .max(88.);
+                                            let art_h = ((card_w - 10.) * 1.32).round();
+                                            let card_h = art_h + 50.;
+                                            let rows = filtered.len().div_ceil(cols);
+                                            for row in 0..rows {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = gap;
+                                                    for folder in filtered
+                                                        .iter()
+                                                        .skip(row * cols)
+                                                        .take(cols)
+                                                    {
+                                                        let is_sel =
+                                                            members.iter().any(|m| m == folder);
+                                                        let (r, resp) = ui.allocate_exact_size(
+                                                            Vec2::new(card_w, card_h),
+                                                            Sense::click(),
+                                                        );
+                                                        let hov = resp.hovered();
+                                                        let fill = if is_sel {
+                                                            accent.gamma_multiply(0.10)
+                                                        } else if hov {
+                                                            ui.visuals()
+                                                                .widgets
+                                                                .hovered
+                                                                .weak_bg_fill
+                                                                .gamma_multiply(0.5)
+                                                        } else {
+                                                            Color32::TRANSPARENT
+                                                        };
+                                                        ui.painter().rect_filled(r, 9., fill);
+                                                        if is_sel || hov {
+                                                            ui.painter().rect_stroke(
+                                                                r,
+                                                                9.,
+                                                                egui::Stroke::new(
+                                                                    if is_sel { 1.6 } else { 1. },
+                                                                    if is_sel {
+                                                                        accent
+                                                                    } else {
+                                                                        ui.visuals()
+                                                                            .window_stroke
+                                                                            .color
+                                                                    },
+                                                                ),
+                                                                egui::StrokeKind::Inside,
+                                                            );
+                                                        }
+                                                        let art = Rect::from_min_size(
+                                                            r.min + Vec2::splat(5.),
+                                                            Vec2::new(card_w - 10., art_h),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            art,
+                                                            6.,
+                                                            ui.visuals().extreme_bg_color,
+                                                        );
+                                                        let ids =
+                                                            self.desktop.comics.chapters(folder);
+                                                        if let Some(&first_id) = ids.first()
+                                                            && let Some(Ok(t)) = self.preview(
+                                                                ui.ctx(),
+                                                                (usize::MAX, first_id),
+                                                                false,
+                                                            )
+                                                        {
+                                                            let sz = t.size_vec2();
+                                                            let scale = (art.width() / sz.x)
+                                                                .max(art.height() / sz.y);
+                                                            let uv = Rect::from_center_size(
+                                                                Pos2::new(0.5, 0.5),
+                                                                art.size() / (sz * scale),
+                                                            );
+                                                            ui.painter().add(
+                                                                egui::epaint::RectShape::filled(
+                                                                    art,
+                                                                    6.,
+                                                                    Color32::WHITE,
+                                                                )
+                                                                .with_texture(t.id(), uv),
+                                                            );
+                                                        } else {
+                                                            desktop::glyph(
+                                                                ui,
+                                                                art.center(),
+                                                                Icon::Book,
+                                                                22.,
+                                                                ui.visuals().weak_text_color(),
+                                                            );
+                                                        }
+                                                        // Corner check badge
+                                                        let chk = Rect::from_center_size(
+                                                            art.right_top() + Vec2::new(-14., 14.),
+                                                            Vec2::splat(20.),
+                                                        );
+                                                        ui.painter().circle_filled(
+                                                            chk.center(),
+                                                            10.,
+                                                            if is_sel {
+                                                                accent
+                                                            } else {
+                                                                Color32::from_black_alpha(170)
+                                                            },
+                                                        );
+                                                        ui.painter().circle_stroke(
+                                                            chk.center(),
+                                                            10.,
+                                                            egui::Stroke::new(
+                                                                1.4,
+                                                                if is_sel {
+                                                                    accent
+                                                                } else {
+                                                                    Color32::from_white_alpha(135)
+                                                                },
+                                                            ),
+                                                        );
+                                                        if is_sel {
+                                                            desktop::glyph(
+                                                                ui,
+                                                                chk.center(),
+                                                                Icon::Check,
+                                                                12.,
+                                                                accent_ink(accent),
+                                                            );
+                                                        }
+                                                        let name = series_name(folder);
+                                                        let book = self.desktop.comics.book(folder);
+                                                        let mtype =
+                                                            TYPES[book.media_type.min(TYPES.len() - 1)]
+                                                                .to_ascii_uppercase();
+                                                        let tc = ui.painter().with_clip_rect(
+                                                            Rect::from_min_max(
+                                                                Pos2::new(
+                                                                    art.left(),
+                                                                    art.bottom() + 4.,
+                                                                ),
+                                                                Pos2::new(art.right(), r.bottom()),
+                                                            )
+                                                            .intersect(ui.clip_rect()),
+                                                        );
+                                                        let mut title_job =
+                                                            egui::text::LayoutJob::simple(
+                                                                name.into(),
+                                                                egui::FontId::new(
+                                                                    12.,
+                                                                    desktop::heading_font(),
+                                                                ),
+                                                                ui.visuals().text_color(),
+                                                                (art.width() - 2.).max(20.),
+                                                            );
+                                                        title_job.wrap.max_rows = 1;
+                                                        tc.galley(
+                                                            Pos2::new(
+                                                                art.left() + 1.,
+                                                                art.bottom() + 7.,
+                                                            ),
+                                                            tc.layout_job(title_job),
+                                                            ui.visuals().text_color(),
+                                                        );
+                                                        tc.text(
+                                                            Pos2::new(
+                                                                art.left() + 1.,
+                                                                art.bottom() + 24.,
+                                                            ),
+                                                            Align2::LEFT_TOP,
+                                                            format!("{} ch. · {mtype}", ids.len()),
+                                                            egui::FontId::proportional(10.5),
+                                                            ui.visuals().weak_text_color(),
+                                                        );
+                                                        if resp.on_hover_text(name).clicked() {
+                                                            toggle =
+                                                                Some((folder.clone(), !is_sel));
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(6.);
+                                            }
+                                        });
+                                });
+                            });
+                        if split {
+                            let (_, vdiv) = ui.allocate_space(Vec2::new(1., pane_h));
+                            ui.painter().vline(
+                                vdiv.center().x,
+                                vdiv.y_range(),
+                                ui.visuals().window_stroke,
+                            );
+                            // Right pane: Live collection tray
+                            egui::Frame::NONE
+                                .fill(Color32::from_black_alpha(38))
+                                .inner_margin(egui::Margin::same(16))
+                                .show(ui, |ui| {
+                                    let rw = (right_w - 32.).max(140.);
+                                    ui.set_width(rw);
+                                    ui.set_height(pane_h - 32.);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 10.;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "In “{col_name}” · {}",
+                                                    members.len()
+                                                ))
+                                                .size(12.)
+                                                .strong()
+                                                .color(ui.visuals().weak_text_color()),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if !members.is_empty()
+                                                        && ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("Clear")
+                                                                        .size(11.5)
+                                                                        .weak(),
+                                                                )
+                                                                .frame(false),
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        clear_all = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let tray_h = (pane_h - 114.).max(100.);
+                                        ui.spacing_mut().scroll.floating = true;
+                                        ui.spacing_mut().scroll.floating_allocated_width = 0.;
+                                        ui.spacing_mut().scroll.floating_width = 4.;
+                                        ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+                                        ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("curate-tray")
+                                            .max_height(tray_h)
+                                            .min_scrolled_height(tray_h)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.spacing_mut().item_spacing.y = 7.;
+                                                if members.is_empty() {
+                                                    ui.add_space(28.);
+                                                    ui.vertical_centered(|ui| {
+                                                        ui.label(
+                                                            RichText::new(
+                                                                "Click covers on the left to add them.",
+                                                            )
+                                                            .size(12.)
+                                                            .weak(),
+                                                        );
+                                                    });
+                                                } else {
+                                                    for folder in &members {
+                                                        let ids =
+                                                            self.desktop.comics.chapters(folder);
+                                                        let row_r = egui::Frame::NONE
+                                                            .fill(
+                                                                ui.visuals()
+                                                                    .widgets
+                                                                    .inactive
+                                                                    .weak_bg_fill
+                                                                    .gamma_multiply(0.75),
+                                                            )
+                                                            .stroke(ui.visuals().window_stroke)
+                                                            .corner_radius(8.)
+                                                            .inner_margin(egui::Margin::same(6))
+                                                            .show(ui, |ui| {
+                                                                ui.set_width((rw - 14.).max(100.));
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 8.;
+                                                                    let (thumb, _) = ui
+                                                                        .allocate_exact_size(
+                                                                            Vec2::new(26., 36.),
+                                                                            Sense::hover(),
+                                                                        );
+                                                                    ui.painter().rect_filled(
+                                                                        thumb,
+                                                                        4.,
+                                                                        ui.visuals()
+                                                                            .extreme_bg_color,
+                                                                    );
+                                                                    if let Some(&fid) = ids.first()
+                                                                        && let Some(Ok(t)) = self
+                                                                            .preview(
+                                                                                ui.ctx(),
+                                                                                (usize::MAX, fid),
+                                                                                false,
+                                                                            )
+                                                                    {
+                                                                        let sz = t.size_vec2();
+                                                                        let sc = (thumb.width()
+                                                                            / sz.x)
+                                                                            .max(
+                                                                                thumb.height()
+                                                                                    / sz.y,
+                                                                            );
+                                                                        let uv =
+                                                                            Rect::from_center_size(
+                                                                                Pos2::new(0.5, 0.5),
+                                                                                thumb.size()
+                                                                                    / (sz * sc),
+                                                                            );
+                                                                        ui.painter().add(
+                                                                            egui::epaint::RectShape::filled(
+                                                                                thumb,
+                                                                                4.,
+                                                                                Color32::WHITE,
+                                                                            )
+                                                                            .with_texture(
+                                                                                t.id(),
+                                                                                uv,
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                    ui.vertical(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .y = 1.;
+                                                                        ui.set_max_width(
+                                                                            (rw - 86.).max(40.),
+                                                                        );
+                                                                        ui.add(
+                                                                            egui::Label::new(
+                                                                                RichText::new(
+                                                                                    series_name(
+                                                                                        folder,
+                                                                                    ),
+                                                                                )
+                                                                                .family(
+                                                                                    desktop::heading_font(),
+                                                                                )
+                                                                                .size(12.),
+                                                                            )
+                                                                            .truncate(),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "{} ch.",
+                                                                                ids.len()
+                                                                            ))
+                                                                            .size(11.)
+                                                                            .weak(),
+                                                                        );
+                                                                    });
+                                                                    ui.with_layout(
+                                                                        egui::Layout::right_to_left(
+                                                                            egui::Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            if desktop::tool(
+                                                                                ui,
+                                                                                Icon::Close,
+                                                                                "Remove",
+                                                                                false,
+                                                                                22.,
+                                                                            ) {
+                                                                                toggle = Some((
+                                                                                    folder.clone(),
+                                                                                    false,
+                                                                                ));
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                });
+                                                            });
+                                                        let _ = row_r;
+                                                    }
+                                                }
+                                            });
+                                        if ui
+                                            .add_sized(
+                                                [rw, 34.],
+                                                egui::Button::new(
+                                                    RichText::new("Done curating")
+                                                        .family(desktop::heading_font())
+                                                        .color(accent_ink(accent)),
+                                                )
+                                                .fill(accent)
+                                                .corner_radius(7.),
+                                            )
+                                            .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                    });
                                 });
                         }
                     });
-                },
-                |ui| {
-                    let mut done = false;
-                    ui.weak(format!("{selected_count} in collection"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if desktop::item(ui, Icon::Check, "Done", 88., true, true).clicked() {
-                            done = true;
-                        }
-                    });
-                    done
-                },
-            );
-            if closed {
+                });
+            if let Some((folder, member)) = toggle {
+                self.desktop
+                    .comics
+                    .set_series_collection(&folder, &col_name, member);
+                dirty = true;
+            }
+            if clear_all {
+                for f in members {
+                    self.desktop
+                        .comics
+                        .set_series_collection(&f, &col_name, false);
+                }
+                dirty = true;
+            }
+            self.desktop.comics.runtime.add_series_status = next_status;
+            if close || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.desktop.comics.runtime.adding_to_collection = None;
                 self.desktop.comics.runtime.add_series_query.clear();
+                self.desktop.comics.runtime.add_series_status = 0;
             } else {
                 self.desktop.comics.runtime.add_series_query = add_query;
             }
@@ -1403,7 +2001,9 @@ impl Lumo {
         if self.desktop.comics.runtime.advanced_open {
             let visible = self.desktop.comics.filtered_series(false);
             let mut all_tags = BTreeSet::new();
+            let mut titles = Vec::with_capacity(visible.len());
             for folder in &visible {
+                titles.push(series_name(folder).to_owned());
                 for t in self
                     .desktop
                     .comics
@@ -1416,278 +2016,555 @@ impl Lumo {
                     all_tags.insert(t.to_owned());
                 }
             }
+            let focus = std::mem::take(&mut self.desktop.comics.runtime.adv_focus);
+            let mut query_text = self.desktop.shelf_query.clone();
+            let q_lower = query_text.trim().to_lowercase();
             let matching_count = visible
                 .iter()
                 .filter(|p| {
-                    self.desktop.comics.runtime.advanced.matches(
-                        &self.desktop.comics.book(p),
-                        self.desktop.comics.chapters(p).len(),
-                    )
+                    let book = self.desktop.comics.book(p);
+                    let ids = self.desktop.comics.chapters(p);
+                    if !self
+                        .desktop
+                        .comics
+                        .runtime
+                        .advanced
+                        .matches(&book, ids.len())
+                    {
+                        return false;
+                    }
+                    if q_lower.is_empty() {
+                        return true;
+                    }
+                    book.tags.to_lowercase().contains(&q_lower)
+                        || book.lists.to_lowercase().contains(&q_lower)
+                        || series_name(p).to_lowercase().contains(&q_lower)
+                        || ids.iter().any(|&i| {
+                            self.desktop.comics.paths[i]
+                                .to_string_lossy()
+                                .to_lowercase()
+                                .contains(&q_lower)
+                        })
                 })
                 .count();
-            let active_count = self.desktop.comics.runtime.advanced.active_count();
-            let match_badge = format!("{matching_count} / {} match", visible.len());
+            // Live suggestions: matching tags first; otherwise matching title words.
+            let tag_suggestions: Vec<String> = if q_lower.is_empty() {
+                Vec::new()
+            } else {
+                all_tags
+                    .iter()
+                    .filter(|t| t.to_lowercase().contains(&q_lower))
+                    .take(8)
+                    .cloned()
+                    .collect()
+            };
+            let word_suggestions = if !q_lower.is_empty() && tag_suggestions.is_empty() {
+                title_word_suggestions(&titles, &query_text)
+            } else {
+                Vec::new()
+            };
+            let mut close = false;
             let mut clear_all = false;
-            let closed = Self::modal_shell(
-                ctx,
-                "lumo-advanced-search-modal",
-                "Advanced search",
-                Some("Filter by include (+) or exclude (−)"),
-                660.,
-                |ui| {
-                    let accent = desktop::accent(ui);
+            let mut pick_tag: Option<String> = None;
+            let mut pick_word: Option<String> = None;
+            let modal_w = (ctx.content_rect().width() - 48.).clamp(360., 660.);
+            let modal = egui::Modal::new(egui::Id::unique("lumo-advanced-search-modal"))
+                .backdrop_color(Color32::from_black_alpha(64))
+                .frame(
+                    egui::Frame::window(&ctx.global_style())
+                        .inner_margin(egui::Margin::ZERO)
+                        .corner_radius(12.),
+                )
+                .show(ctx, |outer| {
+                    outer.set_width(modal_w);
+                    outer.set_max_width(modal_w);
+                    outer.spacing_mut().item_spacing = Vec2::ZERO;
+                    let accent = desktop::accent(outer);
+                    let adv = &mut self.desktop.comics.runtime.advanced;
+                    let show_all_tags = &mut self.desktop.comics.runtime.adv_show_all_tags;
+                    // Top token search bar
                     egui::Frame::NONE
-                        .fill(accent.gamma_multiply(0.14))
-                        .stroke(egui::Stroke::new(1., accent.gamma_multiply(0.45)))
-                        .corner_radius(6.)
-                        .inner_margin(egui::Margin::symmetric(9, 4))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(&match_badge).size(12.).strong().color(accent));
-                        });
-                },
-                |ui, w| {
-                    let h = (ctx.content_rect().height() - 190.).clamp(260., 430.);
-                    let show_sidebar = w >= 520.;
-                    ui.horizontal_top(|ui| {
-                        ui.set_height(h);
-                        if show_sidebar {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(146., h),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    for (idx, (name, icon)) in [
-                                        ("All filters", Icon::Sliders),
-                                        ("Type & Rating", Icon::Book),
-                                        ("Tags", Icon::Star),
-                                        ("Chapters", Icon::Detail),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    {
-                                        if desktop::item(
-                                            ui,
-                                            icon,
-                                            name,
-                                            138.,
-                                            self.desktop.comics.runtime.adv_tab == idx,
-                                            false,
-                                        )
-                                        .clicked()
+                        .inner_margin(egui::Margin {
+                            left: 16,
+                            right: 16,
+                            top: 14,
+                            bottom: 10,
+                        })
+                        .show(outer, |ui| {
+                            let inner_w = modal_w - 32.;
+                            ui.set_width(inner_w);
+                            egui::Frame::NONE
+                                .fill(ui.visuals().extreme_bg_color)
+                                .stroke(egui::Stroke::new(1., ui.visuals().window_stroke.color))
+                                .corner_radius(8.)
+                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w - 20.);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6., 5.);
+                                        let (ir, _) = ui
+                                            .allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                                        draw_search_icon(
+                                            ui.painter(),
+                                            ir.center(),
+                                            ui.visuals().weak_text_color(),
+                                        );
+                                        // Active type tokens
+                                        for (i, name) in TYPES.iter().enumerate() {
+                                            let st = adv.type_state[i];
+                                            if st != 0 {
+                                                let is_inc = st == 1;
+                                                let (fg, bg) = if is_inc {
+                                                    (
+                                                        Color32::from_rgb(66, 214, 146),
+                                                        Color32::from_rgba_unmultiplied(
+                                                            24, 58, 44, 225,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    (
+                                                        Color32::from_rgb(255, 118, 118),
+                                                        Color32::from_rgba_unmultiplied(
+                                                            70, 24, 28, 225,
+                                                        ),
+                                                    )
+                                                };
+                                                let tok = egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{}type:{} ×",
+                                                        if is_inc { "+" } else { "−" },
+                                                        name.to_lowercase()
+                                                    ))
+                                                    .size(11.)
+                                                    .strong()
+                                                    .color(fg),
+                                                )
+                                                .fill(bg)
+                                                .stroke(egui::Stroke::NONE)
+                                                .corner_radius(5.);
+                                                if ui
+                                                    .add(tok)
+                                                    .on_hover_text("Click to remove")
+                                                    .clicked()
+                                                {
+                                                    adv.type_state[i] = 0;
+                                                }
+                                            }
+                                        }
+                                        // Active rating tokens
+                                        for (i, name) in RATINGS.iter().enumerate() {
+                                            let st = adv.rating_state[i];
+                                            if st != 0 {
+                                                let is_inc = st == 1;
+                                                let (fg, bg) = if is_inc {
+                                                    (
+                                                        Color32::from_rgb(66, 214, 146),
+                                                        Color32::from_rgba_unmultiplied(
+                                                            24, 58, 44, 225,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    (
+                                                        Color32::from_rgb(255, 118, 118),
+                                                        Color32::from_rgba_unmultiplied(
+                                                            70, 24, 28, 225,
+                                                        ),
+                                                    )
+                                                };
+                                                let tok = egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{}rating:{} ×",
+                                                        if is_inc { "+" } else { "−" },
+                                                        name.to_lowercase()
+                                                    ))
+                                                    .size(11.)
+                                                    .strong()
+                                                    .color(fg),
+                                                )
+                                                .fill(bg)
+                                                .stroke(egui::Stroke::NONE)
+                                                .corner_radius(5.);
+                                                if ui
+                                                    .add(tok)
+                                                    .on_hover_text("Click to remove")
+                                                    .clicked()
+                                                {
+                                                    adv.rating_state[i] = 0;
+                                                }
+                                            }
+                                        }
+                                        // Active chapter range token
+                                        let min_s = adv.min_chapters.trim().to_owned();
+                                        let max_s = adv.max_chapters.trim().to_owned();
+                                        if !min_s.is_empty() || !max_s.is_empty() {
+                                            let rtxt = match (!min_s.is_empty(), !max_s.is_empty())
+                                            {
+                                                (true, true) => format!("ch:{min_s}–{max_s} ×"),
+                                                (true, false) => format!("ch:{min_s}+ ×"),
+                                                _ => format!("ch:≤{max_s} ×"),
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(rtxt)
+                                                            .size(11.)
+                                                            .strong()
+                                                            .color(accent),
+                                                    )
+                                                    .fill(accent.gamma_multiply(0.18))
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .corner_radius(5.),
+                                                )
+                                                .on_hover_text("Click to clear chapter range")
+                                                .clicked()
+                                            {
+                                                adv.min_chapters.clear();
+                                                adv.max_chapters.clear();
+                                            }
+                                        }
+                                        // Active tag tokens
+                                        let active_tags: Vec<(String, i8)> = adv
+                                            .tag_state
+                                            .iter()
+                                            .filter(|(_, v)| **v != 0)
+                                            .map(|(k, v)| (k.clone(), *v))
+                                            .collect();
+                                        for (tname, st) in active_tags {
+                                            let is_inc = st == 1;
+                                            let (fg, bg) = if is_inc {
+                                                (
+                                                    Color32::from_rgb(66, 214, 146),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        24, 58, 44, 225,
+                                                    ),
+                                                )
+                                            } else {
+                                                (
+                                                    Color32::from_rgb(255, 118, 118),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        70, 24, 28, 225,
+                                                    ),
+                                                )
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "{}tag:{tname} ×",
+                                                            if is_inc { "+" } else { "−" }
+                                                        ))
+                                                        .size(11.)
+                                                        .strong()
+                                                        .color(fg),
+                                                    )
+                                                    .fill(bg)
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .corner_radius(5.),
+                                                )
+                                                .on_hover_text("Click to remove")
+                                                .clicked()
+                                            {
+                                                adv.tag_state.remove(&tname);
+                                            }
+                                        }
+                                        // Live keyword input (title or tag)
+                                        let edit = ui.add_sized(
+                                            [ui.available_width().clamp(110., 260.), 22.],
+                                            egui::TextEdit::singleline(&mut query_text)
+                                                .frame(egui::Frame::NONE)
+                                                .hint_text("Type title or tag keyword…")
+                                                .align(egui::Align2::LEFT_CENTER),
+                                        );
+                                        if focus {
+                                            edit.request_focus();
+                                        }
+                                        if (edit.has_focus() || edit.lost_focus())
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                         {
-                                            self.desktop.comics.runtime.adv_tab = idx;
+                                            close = true;
+                                        }
+                                    });
+                                });
+                            // Live suggestion strip (tags first, else title words)
+                            if !tag_suggestions.is_empty() || !word_suggestions.is_empty() {
+                                ui.add_space(7.);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6., 5.);
+                                    if !tag_suggestions.is_empty() {
+                                        ui.label(
+                                            RichText::new("Tag suggestions:").size(11.).weak(),
+                                        );
+                                        for t in &tag_suggestions {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!("+ {t}"))
+                                                            .size(11.)
+                                                            .color(Color32::from_rgb(66, 214, 146)),
+                                                    )
+                                                    .fill(Color32::from_rgba_unmultiplied(
+                                                        24, 58, 44, 190,
+                                                    ))
+                                                    .stroke(egui::Stroke::new(
+                                                        1.,
+                                                        Color32::from_rgb(66, 214, 146)
+                                                            .gamma_multiply(0.5),
+                                                    ))
+                                                    .corner_radius(5.),
+                                                )
+                                                .clicked()
+                                            {
+                                                pick_tag = Some(t.clone());
+                                            }
+                                        }
+                                    } else {
+                                        ui.label(RichText::new("Title words:").size(11.).weak());
+                                        for w in &word_suggestions {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(w).size(11.).color(accent),
+                                                    )
+                                                    .fill(accent.gamma_multiply(0.14))
+                                                    .stroke(egui::Stroke::new(
+                                                        1.,
+                                                        accent.gamma_multiply(0.4),
+                                                    ))
+                                                    .corner_radius(5.),
+                                                )
+                                                .clicked()
+                                            {
+                                                pick_word = Some(w.clone());
+                                            }
                                         }
                                     }
-                                },
-                            );
-                            ui.separator();
-                        }
-                        let right_w = if show_sidebar { w - 166. } else { w };
-                        let tab = if show_sidebar {
-                            self.desktop.comics.runtime.adv_tab
-                        } else {
-                            0
-                        };
-                        let adv = &mut self.desktop.comics.runtime.advanced;
-                        let tag_q = &mut self.desktop.comics.runtime.adv_tag_query;
-                        ui.vertical(|ui| {
-                            let body_w = (right_w - 6.).max(1.);
-                            ui.set_width(body_w);
-                            ui.set_max_width(body_w);
-                            ui.set_min_height(h);
-                            ui.spacing_mut().scroll.floating = true;
-                            ui.spacing_mut().scroll.floating_allocated_width = 0.;
-                            ui.spacing_mut().scroll.floating_width = 5.;
-                            ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
-                            ui.spacing_mut().scroll.dormant_background_opacity = 0.;
-                            egui::ScrollArea::vertical()
-                                .id_salt(("adv-body", tab))
-                                .max_height(h)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let card_w = (body_w - 10.).max(1.);
-                                    ui.set_width(card_w);
-                                    ui.spacing_mut().item_spacing.y = 6.;
-                                    if tab == 0 || tab == 1 {
-                                        desktop::card(ui, |ui| {
-                                            ui.set_width((card_w - 12.).max(1.));
-                                            ui.label(
-                                                RichText::new("Type")
-                                                    .family(desktop::heading_font())
-                                                    .strong(),
-                                            );
-                                            ui.separator();
-                                            ui.add_space(2.);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                                for (i, name) in TYPES.iter().enumerate() {
-                                                    filter_chip(ui, name, &mut adv.type_state[i]);
-                                                }
-                                            });
-                                            ui.add_space(2.);
-                                        });
-                                        desktop::card(ui, |ui| {
-                                            ui.set_width((card_w - 12.).max(1.));
-                                            ui.label(
-                                                RichText::new("Content rating")
-                                                    .family(desktop::heading_font())
-                                                    .strong(),
-                                            );
-                                            ui.separator();
-                                            ui.add_space(2.);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                                for (i, name) in RATINGS.iter().enumerate() {
-                                                    filter_chip(ui, name, &mut adv.rating_state[i]);
-                                                }
-                                            });
-                                            ui.add_space(2.);
-                                        });
-                                    }
-                                    if tab == 0 || tab == 3 {
-                                        desktop::card(ui, |ui| {
-                                            ui.set_width((card_w - 12.).max(1.));
-                                            ui.label(
-                                                RichText::new("Chapter range")
-                                                    .family(desktop::heading_font())
-                                                    .strong(),
-                                            );
-                                            ui.separator();
-                                            ui.add_space(2.);
-                                            ui.horizontal(|ui| {
-                                                ui.label("Min");
-                                                ui.add_sized(
-                                                    [72., 28.],
-                                                    egui::TextEdit::singleline(
-                                                        &mut adv.min_chapters,
-                                                    )
-                                                    .hint_text("Any")
-                                                    .align(egui::Align2::LEFT_CENTER),
-                                                );
-                                                ui.add_space(12.);
-                                                ui.label("Max");
-                                                ui.add_sized(
-                                                    [72., 28.],
-                                                    egui::TextEdit::singleline(
-                                                        &mut adv.max_chapters,
-                                                    )
-                                                    .hint_text("Any")
-                                                    .align(egui::Align2::LEFT_CENTER),
-                                                );
-                                            });
-                                            ui.add_space(4.);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing = Vec2::new(5., 5.);
-                                                for (lbl, lo, hi) in [
-                                                    ("Any", "", ""),
-                                                    ("1–10", "1", "10"),
-                                                    ("11–50", "11", "50"),
-                                                    ("50+", "50", ""),
-                                                    ("100+", "100", ""),
-                                                ] {
-                                                    let selected = adv.min_chapters.trim() == lo
-                                                        && adv.max_chapters.trim() == hi;
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new(lbl).size(11.5),
-                                                            )
-                                                            .selected(selected)
-                                                            .corner_radius(5.),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        adv.min_chapters = lo.into();
-                                                        adv.max_chapters = hi.into();
-                                                    }
-                                                }
-                                            });
-                                            ui.add_space(2.);
-                                        });
-                                    }
-                                    if tab == 0 || tab == 2 {
-                                        desktop::card(ui, |ui| {
-                                            ui.set_width((card_w - 12.).max(1.));
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new("Tags")
-                                                        .family(desktop::heading_font())
-                                                        .strong(),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add_sized(
-                                                            [145., 24.],
-                                                            egui::TextEdit::singleline(tag_q)
-                                                                .hint_text("Filter tags…")
-                                                                .align(egui::Align2::LEFT_CENTER),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.separator();
-                                            let ql = tag_q.trim().to_lowercase();
-                                            let shown_tags: Vec<_> = all_tags
-                                                .iter()
-                                                .filter(|t| {
-                                                    ql.is_empty() || t.to_lowercase().contains(&ql)
-                                                })
-                                                .cloned()
-                                                .collect();
-                                            if shown_tags.is_empty() {
-                                                ui.weak(if all_tags.is_empty() {
-                                                    "No tags added to your series yet."
-                                                } else {
-                                                    "No matching tags."
-                                                });
-                                            } else {
-                                                ui.add_space(2.);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing =
-                                                        Vec2::new(6., 6.);
-                                                    for name in shown_tags {
-                                                        let entry = adv
-                                                            .tag_state
-                                                            .entry(name.clone())
-                                                            .or_insert(0);
-                                                        filter_chip(ui, &name, entry);
-                                                    }
-                                                });
-                                                ui.add_space(2.);
-                                            }
-                                        });
+                                });
+                            }
+                        });
+                    // Compact horizontal matrix rows (no box clutter)
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin {
+                            left: 18,
+                            right: 18,
+                            top: 8,
+                            bottom: 16,
+                        })
+                        .show(outer, |ui| {
+                            let inner_w = modal_w - 36.;
+                            ui.set_width(inner_w);
+                            ui.spacing_mut().item_spacing.y = 12.;
+                            let label_w = 82.;
+                            let draw_row_label = |ui: &mut Ui, text: &str| {
+                                let (lr, _) =
+                                    ui.allocate_exact_size(Vec2::new(label_w, 26.), Sense::hover());
+                                ui.painter().text(
+                                    lr.left_center(),
+                                    Align2::LEFT_CENTER,
+                                    text,
+                                    egui::FontId::new(12., desktop::heading_font()),
+                                    ui.visuals().weak_text_color(),
+                                );
+                            };
+                            // Type
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.;
+                                draw_row_label(ui, "Type");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                    for (i, name) in TYPES.iter().enumerate() {
+                                        filter_chip(ui, name, &mut adv.type_state[i]);
                                     }
                                 });
+                            });
+                            // Rating
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.;
+                                draw_row_label(ui, "Rating");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                    for (i, name) in RATINGS.iter().enumerate() {
+                                        let dot = rating_colors(i).0;
+                                        filter_chip_dot(
+                                            ui,
+                                            name,
+                                            Some(dot),
+                                            &mut adv.rating_state[i],
+                                        );
+                                    }
+                                });
+                            });
+                            // Chapters
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.;
+                                draw_row_label(ui, "Chapters");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                    ui.add_sized(
+                                        [56., 26.],
+                                        egui::TextEdit::singleline(&mut adv.min_chapters)
+                                            .hint_text("Min")
+                                            .align(egui::Align2::CENTER_CENTER),
+                                    );
+                                    ui.weak("–");
+                                    ui.add_sized(
+                                        [56., 26.],
+                                        egui::TextEdit::singleline(&mut adv.max_chapters)
+                                            .hint_text("Max")
+                                            .align(egui::Align2::CENTER_CENTER),
+                                    );
+                                    ui.add_space(6.);
+                                    ui.label(RichText::new("Preset:").size(11.5).weak());
+                                    for (lbl, lo, hi) in [
+                                        ("Short", "1", "10"),
+                                        ("Medium", "11", "50"),
+                                        ("Long", "50", ""),
+                                    ] {
+                                        let active = adv.min_chapters.trim() == lo
+                                            && adv.max_chapters.trim() == hi;
+                                        let btn = egui::Button::new(
+                                            RichText::new(lbl).size(11.5).color(if active {
+                                                accent
+                                            } else {
+                                                ui.visuals().text_color()
+                                            }),
+                                        )
+                                        .fill(if active {
+                                            accent.gamma_multiply(0.18)
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .stroke(egui::Stroke::new(
+                                            1.,
+                                            if active {
+                                                accent.gamma_multiply(0.6)
+                                            } else {
+                                                ui.visuals().window_stroke.color
+                                            },
+                                        ))
+                                        .corner_radius(12.);
+                                        if ui.add(btn).clicked() {
+                                            if active {
+                                                adv.min_chapters.clear();
+                                                adv.max_chapters.clear();
+                                            } else {
+                                                adv.min_chapters = lo.into();
+                                                adv.max_chapters = hi.into();
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            // Tags
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.;
+                                draw_row_label(ui, "Tags");
+                                let tag_list: Vec<_> = all_tags.iter().cloned().collect();
+                                if tag_list.is_empty() {
+                                    ui.label(RichText::new("No tags added yet.").size(12.).weak());
+                                } else {
+                                    let limit = if *show_all_tags { tag_list.len() } else { 10 };
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                        for name in tag_list.iter().take(limit) {
+                                            let entry =
+                                                adv.tag_state.entry(name.clone()).or_insert(0);
+                                            filter_chip(ui, name, entry);
+                                        }
+                                        if tag_list.len() > 10 {
+                                            let lbl = if *show_all_tags {
+                                                "Show less".into()
+                                            } else {
+                                                format!("+ {} more…", tag_list.len() - 10)
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(lbl).size(11.5).weak(),
+                                                    )
+                                                    .corner_radius(6.),
+                                                )
+                                                .clicked()
+                                            {
+                                                *show_all_tags = !*show_all_tags;
+                                            }
+                                        }
+                                    });
+                                }
+                            });
                         });
-                    });
-                },
-                |ui| {
-                    let mut done = false;
-                    let clear_label = if active_count > 0 {
-                        format!("Clear all ({active_count})")
-                    } else {
-                        "Clear all".into()
-                    };
-                    if ui
-                        .add_enabled(active_count > 0, egui::Button::new(clear_label))
-                        .clicked()
-                    {
-                        clear_all = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if desktop::item(ui, Icon::Check, "Done", 88., true, true).clicked() {
-                            done = true;
-                        }
-                    });
-                    done
-                },
-            );
+                    // Footer
+                    let (_, fdiv) = outer.allocate_space(Vec2::new(modal_w, 1.));
+                    outer.painter().hline(
+                        fdiv.x_range(),
+                        fdiv.center().y,
+                        outer.visuals().window_stroke,
+                    );
+                    let any_active =
+                        outer.data(|_| adv.active_count() > 0 || !query_text.trim().is_empty());
+                    egui::Frame::NONE
+                        .fill(Color32::from_black_alpha(38))
+                        .inner_margin(egui::Margin::symmetric(18, 12))
+                        .show(outer, |ui| {
+                            ui.set_width(modal_w - 36.);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                ui.label(
+                                    RichText::new(format!("{matching_count}"))
+                                        .strong()
+                                        .color(ui.visuals().text_color()),
+                                );
+                                ui.label(
+                                    RichText::new(format!("of {} series match", visible.len()))
+                                        .size(12.)
+                                        .weak(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_sized(
+                                                [108., 30.],
+                                                egui::Button::new(
+                                                    RichText::new("Apply filters")
+                                                        .family(desktop::heading_font())
+                                                        .color(accent_ink(accent)),
+                                                )
+                                                .fill(accent)
+                                                .corner_radius(7.),
+                                            )
+                                            .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                any_active,
+                                                egui::Button::new("Clear")
+                                                    .frame(false)
+                                                    .min_size(Vec2::new(48., 28.)),
+                                            )
+                                            .clicked()
+                                        {
+                                            clear_all = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                });
+            if let Some(t) = pick_tag {
+                self.desktop.comics.runtime.advanced.tag_state.insert(t, 1);
+                query_text.clear();
+            }
+            if let Some(w) = pick_word {
+                query_text = w;
+            }
             if clear_all {
                 self.desktop.comics.runtime.advanced.clear();
+                query_text.clear();
             }
-            if closed {
+            self.desktop.shelf_query = query_text;
+            if close || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.desktop.comics.runtime.advanced_open = false;
             }
         }
@@ -3277,4 +4154,18 @@ fn advanced_filter_include_exclude_and_chapter_range() {
     f.clear();
     assert_eq!(f.active_count(), 0);
     assert!(f.matches(&book, 5));
+}
+
+#[test]
+fn title_word_suggestions_rank_prefixes_and_dedup() {
+    let titles = vec![
+        "Yotaka-kun Chi no Rokushimai".into(),
+        "Saijaku Maou no Shinimodori Saiseitan".into(),
+        "Another Shinobi Saga".into(),
+    ];
+    let res = title_word_suggestions(&titles, "shin");
+    assert_eq!(res, vec!["Shinobi", "Shinimodori"]);
+    assert!(title_word_suggestions(&titles, "   ").is_empty());
+    // Exact match word itself is omitted
+    assert!(!title_word_suggestions(&titles, "maou").contains(&"Maou".into()));
 }

@@ -1649,58 +1649,121 @@ impl Lumo {
             let end = ui.max_rect().right() - 73.;
             let center = ui.max_rect().center().x;
             let width = (if shelf {
-                if detail { 316. } else { 380. }
+                if detail { 316. } else { 446. }
             } else {
                 228.0_f32
             })
             .min((end - left).max(0.));
             ui.add_space((center - width / 2. - left).min(end - left - width).max(0.));
             if shelf && width > 145. {
-                let extra = if detail {
-                    8.
-                } else if width < 220. {
-                    38.
+                let sort_w = if !detail && width >= 220. { 150. } else { 0. };
+                let box_w = (width - sort_w - 8.).max(110.);
+                let adv_count = self.desktop.comics.advanced_count();
+                let adv_open = self.desktop.comics.advanced_open();
+                let search_id = ui.scope_id().with("toolbar-search-input");
+                let has_focus = ui.memory(|m| m.has_focus(search_id));
+                let border = if has_focus {
+                    Stroke::new(1., accent(ui).gamma_multiply(0.85))
                 } else {
-                    188.
+                    ui.visuals().window_stroke
                 };
-                ui.add_sized(
-                    [(width - extra).max(60.), 28.],
-                    egui::TextEdit::singleline(&mut self.desktop.shelf_query)
-                        .hint_text(if detail {
-                            "Find chapter"
-                        } else {
-                            "Search series or chapter"
-                        })
-                        .align(egui::Align2::LEFT_CENTER),
-                );
-                if !detail {
-                    let count = self.desktop.comics.advanced_count();
-                    let label = if count > 0 {
-                        format!("Advanced search ({count} active)")
-                    } else {
-                        "Advanced search".into()
-                    };
-                    let before_x = ui.next_widget_position().x;
-                    if tool(
-                        ui,
-                        Icon::Sliders,
-                        &label,
-                        self.desktop.comics.advanced_open() || count > 0,
-                        28.,
-                    ) {
-                        self.desktop.comics.toggle_advanced();
-                    }
-                    if count > 0 {
-                        let cy = ui.max_rect().center().y;
-                        ui.painter().circle_filled(
-                            Pos2::new(before_x + 22., cy - 9.),
-                            3.5,
-                            accent(ui),
-                        );
-                    }
-                    if width >= 220. {
-                        self.home_sort(ui);
-                    }
+                egui::Frame::NONE
+                    .fill(ui.visuals().extreme_bg_color)
+                    .stroke(border)
+                    .corner_radius(7.)
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: if detail { 6 } else { 4 },
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(box_w);
+                        ui.set_height(28.);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.;
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                            reader::draw_search_icon(
+                                ui.painter(),
+                                ic_r.center(),
+                                if has_focus {
+                                    accent(ui)
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                },
+                            );
+                            let right_reserve = if !detail { 30. } else { 0. }
+                                + if !self.desktop.shelf_query.is_empty() {
+                                    22.
+                                } else {
+                                    0.
+                                };
+                            let input_w = (box_w - 38. - right_reserve).max(40.);
+                            ui.add_sized(
+                                [input_w, 24.],
+                                egui::TextEdit::singleline(&mut self.desktop.shelf_query)
+                                    .id(search_id)
+                                    .frame(egui::Frame::NONE)
+                                    .hint_text(if detail {
+                                        "Find chapter"
+                                    } else {
+                                        "Search series or chapter"
+                                    })
+                                    .align(egui::Align2::LEFT_CENTER),
+                            );
+                            if !self.desktop.shelf_query.is_empty()
+                                && tool(ui, Icon::Close, "Clear search", false, 20.)
+                            {
+                                self.desktop.shelf_query.clear();
+                            }
+                            if !detail {
+                                let tip = if adv_count > 0 {
+                                    format!("Advanced search ({adv_count} active)")
+                                } else {
+                                    "Advanced search".into()
+                                };
+                                let (ar, aresp) =
+                                    ui.allocate_exact_size(Vec2::splat(22.), Sense::click());
+                                let active = adv_open || adv_count > 0;
+                                if active || aresp.hovered() {
+                                    ui.painter().rect_filled(
+                                        ar,
+                                        5.,
+                                        if active {
+                                            accent(ui).gamma_multiply(0.24)
+                                        } else {
+                                            ui.visuals().widgets.hovered.weak_bg_fill
+                                        },
+                                    );
+                                }
+                                glyph(
+                                    ui,
+                                    ar.center(),
+                                    Icon::Sliders,
+                                    14.,
+                                    if active {
+                                        accent(ui)
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    },
+                                );
+                                if adv_count > 0 {
+                                    ui.painter().circle_filled(
+                                        ar.right_top() + Vec2::new(-3., 3.),
+                                        3.,
+                                        accent(ui),
+                                    );
+                                }
+                                if aresp.on_hover_text(tip).clicked() {
+                                    self.desktop.comics.toggle_advanced();
+                                }
+                            }
+                        });
+                    });
+                if !detail && width >= 220. {
+                    ui.add_space(4.);
+                    self.home_sort(ui);
                 }
             } else if !shelf && width >= 105. {
                 if tool(ui, Icon::Prev, "Previous page", false, 30.) {
