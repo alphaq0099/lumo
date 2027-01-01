@@ -852,13 +852,15 @@ impl Lumo {
                 ui.weak("No collections yet");
             } else {
                 let mut remove_col = None;
-                ui.spacing_mut().scroll.floating = true;
-                ui.spacing_mut().scroll.floating_allocated_width = 0.;
-                ui.spacing_mut().scroll.bar_outer_margin = 2.;
-                ui.spacing_mut().scroll.bar_width = 5.;
-                ui.spacing_mut().scroll.floating_width = 5.;
-                ui.spacing_mut().scroll.dormant_background_opacity = 0.;
-                ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+                {
+                    let scroll = &mut ui.spacing_mut().scroll;
+                    scroll.floating = false;
+                    scroll.bar_width = 4.;
+                    scroll.bar_inner_margin = 5.;
+                    scroll.bar_outer_margin = 0.;
+                    scroll.dormant_background_opacity = 0.;
+                    scroll.dormant_handle_opacity = 0.25;
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("collections-list")
                     .max_height(148.)
@@ -1103,15 +1105,36 @@ impl Lumo {
                 for i in self.desktop.comics.chapters(folder) {
                     let p = &self.desktop.comics.paths[i];
                     let active = self.doc().is_some_and(|d| d.path == *p);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 29.],
-                            egui::Button::selectable(active, self.desktop.comics.chapter_label(i))
-                                .truncate(),
-                        )
-                        .clicked()
-                        && !active
-                    {
+                    let ch_label = self.desktop.comics.chapter_label(i);
+                    let (r, resp) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 29.), Sense::click());
+                    if active || resp.hovered() {
+                        ui.painter().rect_filled(
+                            r,
+                            6.,
+                            ui.style().interact_selectable(&resp, active).weak_bg_fill,
+                        );
+                    }
+                    let fg = if active {
+                        desktop::accent(ui)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        ch_label,
+                        egui::FontId::proportional(13.5),
+                        fg,
+                    );
+                    job.wrap.max_width = (r.width() - 20.).max(20.);
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    let galley = ui.painter().layout_job(job);
+                    ui.painter().galley(
+                        Pos2::new(r.left() + 10., r.center().y - galley.size().y * 0.5),
+                        galley,
+                        fg,
+                    );
+                    if resp.clicked() && !active {
                         self.open_entry(i, true);
                     }
                 }
@@ -1216,20 +1239,6 @@ impl Lumo {
 
             choice(ui, "Progress bar", &mut self.prefs.progress_edge, EDGES);
         });
-        ui.separator();
-        if !self.desktop.shelf
-            && desktop::item(
-                ui,
-                Icon::Max,
-                "Zen mode  ·  Z",
-                ui.available_width(),
-                false,
-                true,
-            )
-            .clicked()
-        {
-            self.toggle_zen(ui.ctx());
-        }
     }
 
     pub(super) fn progress(&mut self, ui: &mut Ui, bounds: Rect) {

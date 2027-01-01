@@ -216,6 +216,8 @@ pub struct Lumo {
     zoom_flash: Option<Instant>,
     last_avail: Rect,
     fullscreen: bool,
+    fs_was_maximized: bool,
+    fs_pending: Option<(bool, u8)>,
     /// Fullscreen chrome auto-hide: show bars until this instant after the
     /// last mouse move (None while not fullscreen).
     chrome_until: Option<std::time::Instant>,
@@ -368,6 +370,8 @@ impl Lumo {
             zoom_flash: None,
             last_avail: Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0)),
             fullscreen: false,
+            fs_was_maximized: false,
+            fs_pending: None,
             chrome_until: None,
             last_pointer: None,
             chrome_anim: 1.0,
@@ -973,7 +977,7 @@ impl Lumo {
     /// Keep the window inside the monitor (and out from under the taskbar).
     /// Runs until the window fits; the user can still resize afterwards.
     fn clamp_to_monitor(&mut self, ctx: &egui::Context) {
-        if self.mon_clamped {
+        if self.mon_clamped || self.fullscreen || self.fs_pending.is_some() {
             return;
         }
         let vp = ctx.input(|i| i.viewport().clone());
@@ -1445,25 +1449,17 @@ impl Lumo {
             Action::Panel => self.panel_open = !self.panel_open,
             Action::Fullscreen => {
                 self.fullscreen = !self.fullscreen;
-                // Windows ghosts (stale window copies) and can flash black
-                // while it resizes the window for fullscreen. Hide the window
-                // for the ~100 ms the switch takes so none of that is visible.
-                if self.prefs.fs_mask {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-                if self.prefs.fs_mask {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                // The OS window resize arrives asynchronously; repaint for a
-                // moment so no stale-geometry frame lingers on screen.
-                self.repaint_until =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(1.0));
-                ctx.request_repaint();
-                // On entering, show the bars for the configured grace time;
-                // on leaving, bring them back fully.
                 if self.fullscreen {
+                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if cfg!(windows) && is_max {
+                        self.fs_was_maximized = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                        self.fs_pending = Some((true, 2));
+                        ctx.request_repaint();
+                    } else {
+                        self.fs_was_maximized = false;
+                        self.apply_fullscreen(ctx, true);
+                    }
                     self.chrome_until = Some(
                         std::time::Instant::now()
                             + std::time::Duration::from_secs_f32(
@@ -1471,6 +1467,11 @@ impl Lumo {
                             ),
                     );
                 } else {
+                    self.apply_fullscreen(ctx, false);
+                    if cfg!(windows) && self.fs_was_maximized {
+                        self.fs_pending = Some((false, 2));
+                        ctx.request_repaint();
+                    }
                     self.chrome_until = None;
                 }
                 self.chrome_anim = 1.0;
@@ -3675,6 +3676,27 @@ impl Lumo {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    fn apply_fullscreen(&mut self, ctx: &egui::Context, enter: bool) {
+        if self.prefs.fs_mask {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if enter {
+            egui::viewport::WindowLevel::AlwaysOnTop
+        } else {
+            egui::viewport::WindowLevel::Normal
+        }));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enter));
+        if self.prefs.fs_mask {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        // The OS window resize arrives asynchronously; repaint for a
+        // moment so no stale-geometry frame lingers on screen.
+        self.repaint_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(1.2));
+        ctx.request_repaint();
+    }
+
     fn save_on_exit(&mut self, ctx: &egui::Context) {
         if self.exit_saved {
             return;
@@ -3775,6 +3797,20 @@ impl eframe::App for Lumo {
             self.prefetch();
         }
         self.trim_cache();
+        if let Some((enter, frames)) = self.fs_pending {
+            if frames > 1 {
+                self.fs_pending = Some((enter, frames - 1));
+            } else {
+                self.fs_pending = None;
+                if enter {
+                    self.apply_fullscreen(ctx, true);
+                } else {
+                    self.fs_was_maximized = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+            }
+            ctx.request_repaint();
+        }
         self.clamp_to_monitor(ctx);
         self.slideshow_tick(ctx);
         self.poll_update();

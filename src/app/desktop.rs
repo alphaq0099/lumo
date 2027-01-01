@@ -1882,9 +1882,10 @@ impl Lumo {
             self.desktop.fraction = 0.;
             self.desktop.anchor = Some(self.key());
         }
+        let scroll_mult = wheel_speed_multiplier(self.prefs.autoscroll_speed);
         let mut movement = if response.hovered() {
             ui.input(|i| {
-                if self.prefs.smooth_scroll {
+                let raw = if self.prefs.smooth_scroll {
                     i.smooth_scroll_delta().y
                 } else {
                     i.events
@@ -1897,7 +1898,8 @@ impl Lumo {
                             }
                         })
                         .sum()
-                }
+                };
+                raw * scroll_mult
             })
         } else {
             0.
@@ -2037,9 +2039,19 @@ impl Lumo {
     }
 }
 
+fn wheel_speed_multiplier(speed: f32) -> f32 {
+    (speed.clamp(0.05, 5.0) / 0.7).clamp(0.07, 7.2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_speed_scales_from_default() {
+        assert!((wheel_speed_multiplier(0.7) - 1.0).abs() < 0.01);
+        assert!(wheel_speed_multiplier(0.05) < 0.1);
+        assert!(wheel_speed_multiplier(5.0) > 7.0);
+    }
     fn doc(kind: doc::DocKind) -> Document {
         Document {
             kind,

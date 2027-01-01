@@ -1453,8 +1453,12 @@ impl Lumo {
             let mut clear_all = false;
             let mut next_status = status_filter;
             let mut close = false;
-            let modal_w = (ctx.content_rect().width() - 48.).clamp(380., 760.);
-            let pane_h = (ctx.content_rect().height() - 180.).clamp(300., 460.);
+            let modal_w =
+                (((ctx.content_rect().width() - 48.).clamp(380., 760.)) * 0.5).floor() * 2.;
+            let pane_h =
+                (((ctx.content_rect().height() - 180.).clamp(300., 460.)) * 0.5).floor() * 2.;
+            let header_h = 56.;
+            let total_h = header_h + 1. + pane_h;
             let split = modal_w >= 580.;
             let modal = egui::Modal::new(egui::Id::unique("lumo-add-to-collection-modal"))
                 .backdrop_color(Color32::from_black_alpha(64))
@@ -1464,40 +1468,65 @@ impl Lumo {
                         .corner_radius(12.),
                 )
                 .show(ctx, |outer| {
-                    outer.set_width(modal_w);
-                    outer.set_max_width(modal_w);
-                    outer.spacing_mut().item_spacing = Vec2::ZERO;
+                    // Allocate a strictly constant rect so switching tabs never jitters the modal.
+                    let (mrect, _) =
+                        outer.allocate_exact_size(Vec2::new(modal_w, total_h), Sense::hover());
                     let accent = desktop::accent(outer);
+                    let header_rect = Rect::from_min_size(mrect.min, Vec2::new(modal_w, header_h));
+                    let hdiv_y = header_rect.bottom();
+                    outer.painter().hline(
+                        mrect.x_range(),
+                        hdiv_y + 0.5,
+                        outer.visuals().window_stroke,
+                    );
+                    let pane_top = hdiv_y + 1.;
+                    let left_w = if split { (modal_w * 0.63).floor() } else { modal_w };
+                    let left_rect = Rect::from_min_size(
+                        Pos2::new(mrect.left(), pane_top),
+                        Vec2::new(left_w, pane_h),
+                    );
+                    let right_rect = Rect::from_min_size(
+                        Pos2::new(mrect.left() + left_w + 1., pane_top),
+                        Vec2::new((modal_w - left_w - 1.).max(1.), pane_h),
+                    );
                     // Header
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 20,
-                            right: 16,
-                            top: 15,
-                            bottom: 13,
-                        })
-                        .show(outer, |ui| {
-                            ui.set_width(modal_w - 36.);
-                            ui.horizontal(|ui| {
+                    outer.scope_builder(
+                        egui::UiBuilder::new().max_rect(Rect::from_min_max(
+                            header_rect.min + Vec2::new(20., 0.),
+                            header_rect.max - Vec2::new(16., 0.),
+                        )),
+                        |ui| {
+                            ui.horizontal_centered(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.;
                                 ui.label(
                                     RichText::new("Curate collection")
                                         .family(desktop::heading_font())
                                         .size(17.),
                                 );
-                                egui::Frame::NONE
-                                    .fill(accent.gamma_multiply(0.16))
-                                    .stroke(egui::Stroke::new(1., accent.gamma_multiply(0.35)))
-                                    .corner_radius(12.)
-                                    .inner_margin(egui::Margin::symmetric(9, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(&col_name)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(accent),
-                                        );
-                                    });
+                                let bfont = egui::FontId::new(11.5, desktop::heading_font());
+                                let btext = ui
+                                    .painter()
+                                    .layout_no_wrap(col_name.clone(), bfont, accent);
+                                let (badge_r, _) = ui.allocate_exact_size(
+                                    Vec2::new(btext.size().x + 18., 22.),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    badge_r,
+                                    11.,
+                                    accent.gamma_multiply(0.16),
+                                );
+                                ui.painter().rect_stroke(
+                                    badge_r,
+                                    11.,
+                                    egui::Stroke::new(1., accent.gamma_multiply(0.35)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().galley(
+                                    badge_r.center() - btext.size() * 0.5,
+                                    btext,
+                                    accent,
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1507,126 +1536,122 @@ impl Lumo {
                                     },
                                 );
                             });
-                        });
-                    let (_, hdiv) = outer.allocate_space(Vec2::new(modal_w, 1.));
-                    outer
-                        .painter()
-                        .hline(hdiv.x_range(), hdiv.center().y, outer.visuals().window_stroke);
-                    // Split workbench
-                    let left_w = if split { (modal_w * 0.63).round() } else { modal_w };
-                    let right_w = if split { modal_w - left_w - 1. } else { modal_w };
-                    outer.horizontal_top(|ui| {
-                        ui.set_min_size(Vec2::new(modal_w, pane_h));
-                        ui.set_max_size(Vec2::new(modal_w, pane_h));
-                        // Left pane: Search + Status pills + 3-column poster grid
-                        egui::Frame::NONE
-                            .inner_margin(egui::Margin::same(16))
-                            .show(ui, |ui| {
-                                let lw = (left_w - 32.).max(120.);
-                                let lh = (pane_h - 32.).max(160.);
-                                ui.set_min_size(Vec2::new(lw, lh));
-                                ui.set_max_size(Vec2::new(lw, lh));
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 10.;
-                                    // Search box with icon
-                                    egui::Frame::NONE
-                                        .fill(ui.visuals().extreme_bg_color)
-                                        .stroke(ui.visuals().window_stroke)
-                                        .corner_radius(8.)
-                                        .inner_margin(egui::Margin::symmetric(10, 0))
-                                        .show(ui, |ui| {
-                                            ui.set_width(lw - 20.);
-                                            ui.set_height(32.);
-                                            ui.horizontal_centered(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 7.;
-                                                let (ir, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(16.),
-                                                    Sense::hover(),
-                                                );
-                                                draw_search_icon(
-                                                    ui.painter(),
-                                                    ir.center(),
-                                                    ui.visuals().weak_text_color(),
-                                                );
-                                                ui.add_sized(
-                                                    [(lw - 50.).max(60.), 26.],
-                                                    egui::TextEdit::singleline(&mut add_query)
-                                                        .frame(egui::Frame::NONE)
-                                                        .hint_text("Search covers…")
-                                                        .align(egui::Align2::LEFT_CENTER),
-                                                );
-                                            });
-                                        });
-                                    // Status pills: All, Reading, Completed, Plan to read, On hold, Dropped
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                                        for (code, label) in [
-                                            (0usize, "All"),
-                                            (1, "Reading"),
-                                            (2, "Completed"),
-                                            (4, "Plan to read"),
-                                            (3, "On hold"),
-                                            (5, "Dropped"),
-                                        ] {
-                                            let active = next_status == code;
-                                            let btn = egui::Button::new(
-                                                RichText::new(label).size(11.5).color(if active {
-                                                    accent
-                                                } else {
-                                                    ui.visuals().text_color()
-                                                }),
-                                            )
-                                            .fill(if active {
-                                                accent.gamma_multiply(0.18)
-                                            } else {
-                                                Color32::TRANSPARENT
-                                            })
-                                            .stroke(egui::Stroke::new(
-                                                1.,
-                                                if active {
-                                                    accent.gamma_multiply(0.6)
-                                                } else {
-                                                    ui.visuals().window_stroke.color
-                                                },
-                                            ))
-                                            .corner_radius(12.)
-                                            .min_size(Vec2::new(0., 25.));
-                                            if ui.add(btn).clicked() {
-                                                next_status = code;
-                                            }
-                                        }
+                        },
+                    );
+                    // Left pane: Search + Status pills + 3-column poster grid
+                    let left_inner = left_rect.shrink(16.);
+                    let lw = left_inner.width().max(120.);
+                    outer.scope_builder(egui::UiBuilder::new().max_rect(left_inner), |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 10.;
+                            // Search box with icon
+                            egui::Frame::NONE
+                                .fill(ui.visuals().extreme_bg_color)
+                                .stroke(ui.visuals().window_stroke)
+                                .corner_radius(8.)
+                                .inner_margin(egui::Margin::symmetric(10, 0))
+                                .show(ui, |ui| {
+                                    ui.set_width((lw - 20.).max(80.));
+                                    ui.set_height(32.);
+                                    ui.horizontal_centered(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 7.;
+                                        let (ir, _) = ui.allocate_exact_size(
+                                            Vec2::splat(16.),
+                                            Sense::hover(),
+                                        );
+                                        draw_search_icon(
+                                            ui.painter(),
+                                            ir.center(),
+                                            ui.visuals().weak_text_color(),
+                                        );
+                                        ui.add_sized(
+                                            [(lw - 50.).max(60.), 26.],
+                                            egui::TextEdit::singleline(&mut add_query)
+                                                .frame(egui::Frame::NONE)
+                                                .hint_text("Search covers…")
+                                                .align(egui::Align2::LEFT_CENTER),
+                                        );
                                     });
-                                    ui.add_space(2.);
-                                    // 3-column poster grid (locked height so empty vs populated never jitters)
-                                    let grid_h = ui.available_height().max(120.);
-                                    ui.spacing_mut().scroll.floating = true;
-                                    ui.spacing_mut().scroll.floating_allocated_width = 0.;
-                                    ui.spacing_mut().scroll.floating_width = 5.;
-                                    ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
-                                    ui.spacing_mut().scroll.dormant_background_opacity = 0.;
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("curate-poster-grid")
-                                        .max_height(grid_h)
-                                        .min_scrolled_height(grid_h)
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(lw);
-                                            if filtered.is_empty() {
-                                                ui.add_space((grid_h * 0.34).max(24.));
-                                                ui.vertical_centered(|ui| {
-                                                    ui.weak(if series_list.is_empty() {
-                                                        "No series in your library yet."
-                                                    } else {
-                                                        "No series match this filter."
-                                                    });
-                                                });
-                                                return;
-                                            }
-                                            let cols = if lw >= 320. { 3 } else { 2 };
-                                            let gap = 12.;
-                                            let card_w = ((lw - gap * (cols as f32 - 1.) - 12.)
-                                                / cols as f32)
-                                                .max(88.);
+                                });
+                            // Status pills: All, Reading, Completed, Plan to read, On hold, Dropped
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                                for (code, label) in [
+                                    (0usize, "All"),
+                                    (1, "Reading"),
+                                    (2, "Completed"),
+                                    (4, "Plan to read"),
+                                    (3, "On hold"),
+                                    (5, "Dropped"),
+                                ] {
+                                    let active = next_status == code;
+                                    let btn = egui::Button::new(
+                                        RichText::new(label).size(11.5).color(if active {
+                                            accent
+                                        } else {
+                                            ui.visuals().text_color()
+                                        }),
+                                    )
+                                    .fill(if active {
+                                        accent.gamma_multiply(0.18)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(egui::Stroke::new(
+                                        1.,
+                                        if active {
+                                            accent.gamma_multiply(0.6)
+                                        } else {
+                                            ui.visuals().window_stroke.color
+                                        },
+                                    ))
+                                    .corner_radius(12.)
+                                    .min_size(Vec2::new(0., 25.));
+                                    if ui.add(btn).clicked() {
+                                        next_status = code;
+                                    }
+                                }
+                            });
+                            ui.add_space(2.);
+                            let grid_top = ui.cursor().top();
+                            let grid_rect = Rect::from_min_max(
+                                Pos2::new(left_inner.left(), grid_top),
+                                left_inner.max,
+                            );
+                            if filtered.is_empty() {
+                                ui.painter().text(
+                                    grid_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    if series_list.is_empty() {
+                                        "No series in your library yet."
+                                    } else {
+                                        "No series match this filter."
+                                    },
+                                    egui::FontId::proportional(13.5),
+                                    ui.visuals().weak_text_color(),
+                                );
+                            } else {
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(grid_rect),
+                                    |ui| {
+                                        let grid_h = grid_rect.height().max(80.);
+                                        ui.spacing_mut().scroll.floating = false;
+                                        ui.spacing_mut().scroll.bar_width = 5.;
+                                        ui.spacing_mut().scroll.bar_inner_margin = 4.;
+                                        ui.spacing_mut().scroll.bar_outer_margin = 0.;
+                                        ui.spacing_mut().scroll.dormant_handle_opacity = 0.25;
+                                        ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("curate-poster-grid")
+                                            .max_height(grid_h)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                let cols = if lw >= 320. { 3 } else { 2 };
+                                                let gap = 12.;
+                                                let card_w =
+                                                    ((ui.available_width() - gap * (cols as f32 - 1.))
+                                                        / cols as f32)
+                                                        .max(88.);
                                             let art_h = ((card_w - 10.) * 1.32).round();
                                             let card_h = art_h + 50.;
                                             let rows = filtered.len().div_ceil(cols);
@@ -1803,82 +1828,94 @@ impl Lumo {
                                                 });
                                                 ui.add_space(6.);
                                             }
-                                        });
+                                            });
+                                    },
+                                );
+                            }
+                        });
+                    });
+                    if split {
+                        outer.painter().vline(
+                            mrect.left() + left_w + 0.5,
+                            egui::Rangef::new(pane_top, pane_top + pane_h),
+                            outer.visuals().window_stroke,
+                        );
+                        outer.painter().rect_filled(
+                            right_rect,
+                            egui::CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 0,
+                                se: 12,
+                            },
+                            Color32::from_black_alpha(38),
+                        );
+                        let right_inner = right_rect.shrink(16.);
+                        let rw = right_inner.width().max(120.);
+                        outer.scope_builder(egui::UiBuilder::new().max_rect(right_inner), |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 10.;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "In \u{201c}{col_name}\u{201d} \u{00b7} {}",
+                                            members.len()
+                                        ))
+                                        .size(12.)
+                                        .strong()
+                                        .color(ui.visuals().weak_text_color()),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if !members.is_empty()
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Clear")
+                                                                .size(11.5)
+                                                                .weak(),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                clear_all = true;
+                                            }
+                                        },
+                                    );
                                 });
-                            });
-                        if split {
-                            let (_, vdiv) = ui.allocate_space(Vec2::new(1., pane_h));
-                            ui.painter().vline(
-                                vdiv.center().x,
-                                vdiv.y_range(),
-                                ui.visuals().window_stroke,
-                            );
-                            // Right pane: Live collection tray
-                            egui::Frame::NONE
-                                .fill(Color32::from_black_alpha(38))
-                                .inner_margin(egui::Margin::same(16))
-                                .show(ui, |ui| {
-                                    let rw = (right_w - 32.).max(140.);
-                                    let rh = (pane_h - 32.).max(160.);
-                                    ui.set_min_size(Vec2::new(rw, rh));
-                                    ui.set_max_size(Vec2::new(rw, rh));
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 10.;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "In “{col_name}” · {}",
-                                                    members.len()
-                                                ))
-                                                .size(12.)
-                                                .strong()
-                                                .color(ui.visuals().weak_text_color()),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if !members.is_empty()
-                                                        && ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("Clear")
-                                                                        .size(11.5)
-                                                                        .weak(),
-                                                                )
-                                                                .frame(false),
-                                                            )
-                                                            .clicked()
-                                                    {
-                                                        clear_all = true;
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        let tray_h = (pane_h - 114.).max(100.);
-                                        ui.spacing_mut().scroll.floating = true;
-                                        ui.spacing_mut().scroll.floating_allocated_width = 0.;
-                                        ui.spacing_mut().scroll.floating_width = 4.;
-                                        ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
-                                        ui.spacing_mut().scroll.dormant_background_opacity = 0.;
-                                        egui::ScrollArea::vertical()
-                                            .id_salt("curate-tray")
-                                            .max_height(tray_h)
-                                            .min_scrolled_height(tray_h)
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.spacing_mut().item_spacing.y = 7.;
-                                                if members.is_empty() {
-                                                    ui.add_space(28.);
-                                                    ui.vertical_centered(|ui| {
-                                                        ui.label(
-                                                            RichText::new(
-                                                                "Click covers on the left to add them.",
-                                                            )
-                                                            .size(12.)
-                                                            .weak(),
-                                                        );
-                                                    });
-                                                } else {
+                                let done_h = 34.;
+                                let tray_top = ui.cursor().top();
+                                let tray_bottom = (right_inner.bottom() - done_h - 12.).max(tray_top + 60.);
+                                let tray_rect = Rect::from_min_max(
+                                    Pos2::new(right_inner.left(), tray_top),
+                                    Pos2::new(right_inner.right(), tray_bottom),
+                                );
+                                if members.is_empty() {
+                                    ui.painter().text(
+                                        tray_rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        "Click covers on the left to add them.",
+                                        egui::FontId::proportional(12.),
+                                        ui.visuals().weak_text_color(),
+                                    );
+                                } else {
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new().max_rect(tray_rect),
+                                        |ui| {
+                                            ui.spacing_mut().scroll.floating = false;
+                                            ui.spacing_mut().scroll.bar_width = 4.;
+                                            ui.spacing_mut().scroll.bar_inner_margin = 4.;
+                                            ui.spacing_mut().scroll.bar_outer_margin = 0.;
+                                            ui.spacing_mut().scroll.dormant_handle_opacity = 0.25;
+                                            ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("curate-tray")
+                                                .max_height(tray_rect.height())
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 7.;
                                                     for folder in &members {
                                                         let ids =
                                                             self.desktop.comics.chapters(folder);
@@ -1996,11 +2033,20 @@ impl Lumo {
                                                             });
                                                         let _ = row_r;
                                                     }
-                                                }
-                                            });
+                                                });
+                                        },
+                                    );
+                                }
+                                let done_rect = Rect::from_min_size(
+                                    Pos2::new(right_inner.left(), right_inner.bottom() - done_h),
+                                    Vec2::new(rw, done_h),
+                                );
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(done_rect),
+                                    |ui| {
                                         if ui
                                             .add_sized(
-                                                [rw, 34.],
+                                                [rw, done_h],
                                                 egui::Button::new(
                                                     RichText::new("Done curating")
                                                         .family(desktop::heading_font())
@@ -2013,10 +2059,11 @@ impl Lumo {
                                         {
                                             close = true;
                                         }
-                                    });
-                                });
-                        }
-                    });
+                                    },
+                                );
+                            });
+                        });
+                    }
                 });
             if let Some((folder, member)) = toggle {
                 self.desktop
@@ -3599,13 +3646,12 @@ impl Lumo {
         let jump = std::mem::take(&mut self.desktop.comics.runtime.jump);
         {
             let scroll = &mut ui.spacing_mut().scroll;
-            scroll.floating = true;
-            scroll.floating_allocated_width = 0.;
-            scroll.bar_outer_margin = 4.;
-            scroll.bar_width = 6.;
-            scroll.floating_width = 6.;
+            scroll.floating = false;
+            scroll.bar_width = 5.;
+            scroll.bar_inner_margin = 6.;
+            scroll.bar_outer_margin = 0.;
             scroll.dormant_background_opacity = 0.0;
-            scroll.dormant_handle_opacity = 0.0;
+            scroll.dormant_handle_opacity = 0.25;
         }
         egui::ScrollArea::vertical()
             .id_salt(("chapter-rows", &folder))
