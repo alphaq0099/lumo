@@ -1,0 +1,53 @@
+name: Lumo WinGet follow-up
+on:
+  schedule:
+    - cron: '30 4 * * *' # 10:00 IST
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: winget-followup
+jobs:
+  check:
+    if: github.repository == 'alphaq0099/lumo' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.check.outputs.status }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/winget_followup.py check
+      - if: steps.check.outputs.status == 'ready' || github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install PyYAML==6.0.2 jsonschema==4.23.0
+          .venv/bin/python scripts/winget_followup.py prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.check.outputs.status == 'ready' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: python3 scripts/winget_followup.py submit
+  notify:
+    needs: check
+    if: github.event_name == 'schedule' && contains(fromJSON('["ready","review","current"]'), needs.check.outputs.status)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ needs.check.outputs.status }}
+        run: |
+          case "$STATUS" in
+            review) message="Initial submission closed or changes requested. Please review the linked submission." ;;
+            ready) message="Submitted the latest stable version. See the run summary for the pull request." ;;
+            current) message="The latest version is already present or has an open submission." ;;
+          esac
+          gh issue create -R "$GITHUB_REPOSITORY" --title "WinGet follow-up: $STATUS" \
+            --body "@alphaq0099 $message https://github.com/microsoft/winget-pkgs/pull/519066 · [Run details]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          gh workflow disable winget-followup.yml -R "$GITHUB_REPOSITORY"
