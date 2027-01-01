@@ -1,9 +1,9 @@
 [package]
 name = "lumo"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
-description = "A fast, lightweight image viewer with album navigation and basic editing"
+description = "A fast, lightweight image viewer, manga & comic reader, and photo editor"
 
 [features]
 default = ["jxl", "pdf", "svg"]

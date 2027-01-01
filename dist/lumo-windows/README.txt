@@ -1,5 +1,5 @@
-lumo 0.5.0 — Windows x64 build
-========================
+lumo 0.6.0 — Windows x64 build
+================================
 
 Quick start
 -----------
@@ -28,7 +28,7 @@ keyboard shortcuts, export defaults and memory use.
 Default keys
 ------------
 -> / Space      next page          <- / Backspace  previous page
-PgUp / PgDn     previous / next FILE in the selection
+PgUp / PgDn     previous / next FILE (or page in Reader)
 Home / End      first / last page of current file
 mouse wheel     zoom (at cursor)   drag            pan
 0 / 1           fit / 100%         + / -           zoom in / out
@@ -38,16 +38,21 @@ Ctrl+Shift+X    crop (drag a box, Enter applies, Esc cancels)
 Ctrl+Z          undo               Ctrl+Y          redo
 Ctrl+A          adjustments        Ctrl+C          copy image
 Ctrl+S          save (keeps a one-time .original. backup)
-Ctrl+Shift+S    save as
+Ctrl+Shift+S    save as            Z               Zen mode in Reader
+Esc             back to series / exit Reader
 
-Comics
-------
-Reader supports continuous, single-page and double-page layouts.
-Enable right-to-left navigation in Reader for manga. Archive progress
-is saved by default. Bookmarks last for the current session.
-PgUp and PgDn change pages in Reader.
-Press Esc to return to the viewer. CBZ / ZIP / EPUB open directly. CBR / RAR work the same way (lumo reads them
-on the fly; no unrar.exe needed).
+Reader & Manga Library
+----------------------
+Switch to Reader from the top bar to browse parent folders recursively,
+track chapter and series-wide progress, read ComicInfo.xml metadata,
+edit tags, type & content rating badges, group series into custom
+Collections, filter with Advanced search (include/exclude), and hide
+private series or entire parent folders via Customize > Show hidden items.
+
+Supports CBZ / ZIP / EPUB and CBR / RAR directly (no unrar.exe needed),
+with continuous, single-page and double-page layouts, RTL reading,
+per-series settings, auto-load next chapter, scroll-speed control, and
+Paper / Sepia / Slate / Black reader themes.
 
 PDF (optional)
 --------------
