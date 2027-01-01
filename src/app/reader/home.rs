@@ -89,11 +89,22 @@ impl Lumo {
         ];
         let home = &mut self.desktop.comics.runtime.data.home;
         home.sort = home.sort.min(labels.len() - 1);
-        if egui::ComboBox::from_id_salt("library-sort")
-            .width(138.)
-            .show_index(ui, &mut home.sort, labels.len(), |i| labels[i])
-            .changed()
-        {
+        let btn = dropdown_button(ui, labels[home.sort], 138., 28., false, None);
+        let mut picked = None;
+        egui::Popup::from_toggle_button_response(&btn)
+            .width(164.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .show(|ui| {
+                popup_frame(ui, 152., |ui, w| {
+                    for (i, &label) in labels.iter().enumerate() {
+                        if popup_row(ui, label, Some(home.sort == i), None, w).clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+            });
+        if let Some(i) = picked {
+            self.desktop.comics.runtime.data.home.sort = i;
             self.save_library();
         }
     }
@@ -315,68 +326,153 @@ impl Lumo {
                         home.size = 156;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("Customize", |ui| {
-                            ui.strong("Homepage sections");
-                            for (i, name) in [
-                                "Continue reading",
-                                "Recently added",
-                                "My collections",
-                                "Updated series",
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
-                                let mut enabled = !home.disabled[i];
-                                if ui.checkbox(&mut enabled, *name).changed() {
-                                    home.disabled[i] = !enabled;
-                                    changed = true;
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Restore layout").clicked() {
-                                home.disabled = [false; 4];
-                                home.size = 156;
-                                home.list_view = false;
-                                changed = true;
-                            }
-                            ui.separator();
-                            let mut show_hidden = show_hidden_now;
-                            if ui
-                                .checkbox(&mut show_hidden, "Show hidden items")
-                                .on_hover_text("Reveal hidden series and folders for this session")
-                                .changed()
-                            {
-                                flip_hidden = true;
-                            }
-                            if show_hidden_now && !folders_snapshot.is_empty() {
-                                ui.add_space(4.);
-                                ui.strong("Hidden folders");
-                                for root in &folders_snapshot {
-                                    let mut concealed = hidden_snapshot.contains(root);
-                                    if ui
-                                        .checkbox(&mut concealed, series_name(root))
-                                        .on_hover_text(root.display().to_string())
-                                        .changed()
+                        const CTRL_H: f32 = 30.;
+                        let cust_btn = dropdown_button(
+                            ui,
+                            "Customize",
+                            118.,
+                            CTRL_H,
+                            false,
+                            Some(Icon::Sliders),
+                        );
+                        egui::Popup::from_toggle_button_response(&cust_btn)
+                            .width(236.)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                popup_frame(ui, 224., |ui, w| {
+                                    ui.add_space(2.);
+                                    ui.label(
+                                        RichText::new("  Homepage sections")
+                                            .size(11.5)
+                                            .color(ui.visuals().weak_text_color())
+                                            .strong(),
+                                    );
+                                    ui.add_space(2.);
+                                    for (i, name) in [
+                                        "Continue reading",
+                                        "Recently added",
+                                        "My collections",
+                                        "Updated series",
+                                    ]
+                                    .iter()
+                                    .enumerate()
                                     {
-                                        folder_toggle = Some((root.clone(), concealed));
+                                        let enabled = !home.disabled[i];
+                                        if popup_row(ui, name, Some(enabled), None, w).clicked() {
+                                            home.disabled[i] = enabled;
+                                            changed = true;
+                                        }
                                     }
-                                }
-                            }
-                        });
+                                    ui.add_space(2.);
+                                    ui.separator();
+                                    ui.add_space(2.);
+                                    if popup_action_row(
+                                        ui,
+                                        Some(Icon::Undo),
+                                        "Restore layout",
+                                        w,
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        home.disabled = [false; 4];
+                                        home.size = 156;
+                                        home.list_view = false;
+                                        changed = true;
+                                    }
+                                    ui.add_space(2.);
+                                    ui.separator();
+                                    ui.add_space(2.);
+                                    let hidden_label = if show_hidden_now {
+                                        "Hide hidden items"
+                                    } else {
+                                        "Show hidden items"
+                                    };
+                                    if popup_action_row(
+                                        ui,
+                                        Some(Icon::Focus),
+                                        hidden_label,
+                                        w,
+                                        false,
+                                    )
+                                    .on_hover_text(
+                                        "Reveal or conceal hidden series and folders for this session",
+                                    )
+                                    .clicked()
+                                    {
+                                        flip_hidden = true;
+                                    }
+                                    if show_hidden_now && !folders_snapshot.is_empty() {
+                                        ui.add_space(4.);
+                                        ui.label(
+                                            RichText::new("  Folders")
+                                                .size(11.5)
+                                                .color(ui.visuals().weak_text_color())
+                                                .strong(),
+                                        );
+                                        ui.add_space(2.);
+                                        for root in &folders_snapshot {
+                                            let concealed = hidden_snapshot.contains(root);
+                                            let row_label = format!(
+                                                "{} {}",
+                                                if concealed { "Show" } else { "Hide" },
+                                                series_name(root)
+                                            );
+                                            if popup_action_row(
+                                                ui,
+                                                Some(Icon::Focus),
+                                                &row_label,
+                                                w,
+                                                false,
+                                            )
+                                            .on_hover_text(root.display().to_string())
+                                            .clicked()
+                                            {
+                                                folder_toggle = Some((root.clone(), !concealed));
+                                            }
+                                        }
+                                    }
+                                });
+                            });
                         egui::Frame::NONE
                             .fill(ui.visuals().faint_bg_color)
                             .stroke(ui.visuals().window_stroke)
                             .corner_radius(7.)
-                            .inner_margin(3.)
+                            .inner_margin(egui::Margin::same(3))
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 2.;
-                                if ui.selectable_label(home.list_view, "List").clicked() {
-                                    home.list_view = true;
-                                    changed = true;
-                                }
-                                if ui.selectable_label(!home.list_view, "Grid").clicked() {
-                                    home.list_view = false;
-                                    changed = true;
+                                let seg_h = CTRL_H - 8.;
+                                for (is_list, text) in [(true, "List"), (false, "Grid")] {
+                                    let active = home.list_view == is_list;
+                                    let w = if is_list { 60. } else { 62. };
+                                    let (r, resp) =
+                                        ui.allocate_exact_size(Vec2::new(w, seg_h), Sense::click());
+                                    let v = ui.style().interact_selectable(&resp, active);
+                                    if active || resp.hovered() {
+                                        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
+                                    }
+                                    let fg = if active {
+                                        desktop::accent(ui)
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    let icon_c = r.left_center() + Vec2::new(14., 0.);
+                                    if is_list {
+                                        draw_list_icon(ui.painter(), icon_c, fg);
+                                    } else {
+                                        draw_grid_icon(ui.painter(), icon_c, fg);
+                                    }
+                                    ui.painter().text(
+                                        r.left_center() + Vec2::new(26., 0.),
+                                        Align2::LEFT_CENTER,
+                                        text,
+                                        egui::FontId::proportional(13.),
+                                        fg,
+                                    );
+                                    if resp.clicked() {
+                                        home.list_view = is_list;
+                                        changed = true;
+                                    }
                                 }
                             });
                         if !home.list_view && ui.available_width() > 115. {
@@ -462,23 +558,35 @@ impl Lumo {
                                 self.desktop.comics.runtime.adding_to_collection =
                                     Some(col_name.clone());
                             }
-                            ui.add_space(8.);
-                            ui.horizontal(|ui| {
-                                if ui.button("Browse library").clicked() {
-                                    self.desktop.comics.list.clear();
-                                    self.desktop.shelf_status = 0;
-                                    self.desktop.starred_only = false;
-                                }
-                                if ui
-                                    .button(
-                                        RichText::new("Delete collection")
-                                            .color(Color32::from_rgb(245, 110, 110)),
-                                    )
-                                    .clicked()
-                                {
-                                    delete_col = true;
-                                }
-                            });
+                            ui.add_space(10.);
+                            let row_w = 248.;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(row_w, 30.),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.;
+                                    if ui
+                                        .add_sized([116., 28.], egui::Button::new("Browse library"))
+                                        .clicked()
+                                    {
+                                        self.desktop.comics.list.clear();
+                                        self.desktop.shelf_status = 0;
+                                        self.desktop.starred_only = false;
+                                    }
+                                    if ui
+                                        .add_sized(
+                                            [124., 28.],
+                                            egui::Button::new(
+                                                RichText::new("Delete collection")
+                                                    .color(Color32::from_rgb(245, 110, 110)),
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_col = true;
+                                    }
+                                },
+                            );
                         });
                     });
             });
@@ -625,44 +733,151 @@ impl Lumo {
                                     let rating_text = rating_filter
                                         .and_then(|i| series::RATINGS.get(i).copied())
                                         .unwrap_or("All ratings");
-                                    egui::ComboBox::from_id_salt("rating-filter")
-                                        .width(104.)
-                                        .selected_text(rating_text)
-                                        .show_ui(ui, |ui| {
-                                            let rf = &mut self.desktop.comics.rating_filter;
-                                            ui.selectable_value(rf, None, "All ratings");
-                                            for (i, name) in series::RATINGS.iter().enumerate() {
-                                                ui.selectable_value(rf, Some(i), *name);
-                                            }
+                                    let rf_btn = dropdown_button(
+                                        ui,
+                                        rating_text,
+                                        106.,
+                                        28.,
+                                        rating_filter.is_some(),
+                                        None,
+                                    );
+                                    let mut next_rating = None;
+                                    egui::Popup::from_toggle_button_response(&rf_btn)
+                                        .width(148.)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                                        .show(|ui| {
+                                            popup_frame(ui, 136., |ui, w| {
+                                                if popup_row(
+                                                    ui,
+                                                    "All ratings",
+                                                    Some(rating_filter.is_none()),
+                                                    None,
+                                                    w,
+                                                )
+                                                .clicked()
+                                                {
+                                                    next_rating = Some(None);
+                                                }
+                                                for (i, name) in series::RATINGS.iter().enumerate()
+                                                {
+                                                    if popup_row(
+                                                        ui,
+                                                        name,
+                                                        Some(rating_filter == Some(i)),
+                                                        None,
+                                                        w,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        next_rating = Some(Some(i));
+                                                    }
+                                                }
+                                            });
                                         });
+                                    if let Some(v) = next_rating {
+                                        self.desktop.comics.rating_filter = v;
+                                    }
+
                                     let type_text = type_filter
                                         .and_then(|i| series::TYPES.get(i).copied())
                                         .unwrap_or("All types");
-                                    egui::ComboBox::from_id_salt("type-filter")
-                                        .width(96.)
-                                        .selected_text(type_text)
-                                        .show_ui(ui, |ui| {
-                                            let tf = &mut self.desktop.comics.type_filter;
-                                            ui.selectable_value(tf, None, "All types");
-                                            for (i, name) in series::TYPES.iter().enumerate() {
-                                                ui.selectable_value(tf, Some(i), *name);
-                                            }
-                                        });
-                                    if !tags.is_empty() || !selected.is_empty() {
-                                        egui::ComboBox::from_id_salt("tag-filter")
-                                            .width(104.)
-                                            .selected_text(if selected.is_empty() {
-                                                "All tags"
-                                            } else {
-                                                &selected
-                                            })
-                                            .show_ui(ui, |ui| {
-                                                let tag = &mut self.desktop.comics.tag;
-                                                ui.selectable_value(tag, String::new(), "All tags");
-                                                for name in tags {
-                                                    ui.selectable_value(tag, name.clone(), name);
+                                    let tf_btn = dropdown_button(
+                                        ui,
+                                        type_text,
+                                        98.,
+                                        28.,
+                                        type_filter.is_some(),
+                                        None,
+                                    );
+                                    let mut next_type = None;
+                                    egui::Popup::from_toggle_button_response(&tf_btn)
+                                        .width(140.)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                                        .show(|ui| {
+                                            popup_frame(ui, 128., |ui, w| {
+                                                if popup_row(
+                                                    ui,
+                                                    "All types",
+                                                    Some(type_filter.is_none()),
+                                                    None,
+                                                    w,
+                                                )
+                                                .clicked()
+                                                {
+                                                    next_type = Some(None);
+                                                }
+                                                for (i, name) in series::TYPES.iter().enumerate() {
+                                                    if popup_row(
+                                                        ui,
+                                                        name,
+                                                        Some(type_filter == Some(i)),
+                                                        None,
+                                                        w,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        next_type = Some(Some(i));
+                                                    }
                                                 }
                                             });
+                                        });
+                                    if let Some(v) = next_type {
+                                        self.desktop.comics.type_filter = v;
+                                    }
+
+                                    if !tags.is_empty() || !selected.is_empty() {
+                                        let tag_label = if selected.is_empty() {
+                                            "All tags"
+                                        } else {
+                                            &selected
+                                        };
+                                        let tg_btn = dropdown_button(
+                                            ui,
+                                            tag_label,
+                                            100.,
+                                            28.,
+                                            !selected.is_empty(),
+                                            None,
+                                        );
+                                        let mut next_tag = None;
+                                        egui::Popup::from_toggle_button_response(&tg_btn)
+                                            .width(168.)
+                                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                                            .show(|ui| {
+                                                popup_frame(ui, 156., |ui, w| {
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(220.)
+                                                        .show(ui, |ui| {
+                                                            if popup_row(
+                                                                ui,
+                                                                "All tags",
+                                                                Some(selected.is_empty()),
+                                                                None,
+                                                                w,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                next_tag = Some(String::new());
+                                                            }
+                                                            for name in tags {
+                                                                if popup_row(
+                                                                    ui,
+                                                                    &name,
+                                                                    Some(selected == name),
+                                                                    None,
+                                                                    w,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    next_tag = Some(name);
+                                                                }
+                                                            }
+                                                        });
+                                                });
+                                            });
+                                        if let Some(t) = next_tag {
+                                            self.desktop.comics.tag = t;
+                                        }
                                     }
                                 },
                             );
@@ -865,29 +1080,35 @@ impl Lumo {
                 ui.visuals().text_color(),
             );
         }
-        egui::Popup::menu(&menu).show(|ui| {
-            if ui.button("Edit tags…").clicked() {
-                self.desktop.comics.runtime.editing_tags = Some(p.to_owned());
-                self.desktop.comics.runtime.focus_input = true;
-                ui.close();
-            }
-            if ui.button("Collections…").clicked() {
-                self.desktop.comics.runtime.editing_collections = Some(p.to_owned());
-                self.desktop.comics.runtime.new_collection.clear();
-                self.desktop.comics.runtime.focus_input = true;
-                ui.close();
-            }
-            ui.separator();
-            self.hidden_menu(ui, p);
-            if ui
-                .button("Remove from library")
-                .on_hover_text("Keeps files on disk")
-                .clicked()
-            {
-                self.desktop.comics.remove_series(p);
-                self.save_library();
-                ui.close();
-            }
+        egui::Popup::menu(&menu).width(204.).show(|ui| {
+            popup_frame(ui, 192., |ui, w| {
+                if popup_action_row(ui, Some(Icon::Sliders), "Edit tags…", w, false).clicked() {
+                    self.desktop.comics.runtime.editing_tags = Some(p.to_owned());
+                    self.desktop.comics.runtime.focus_input = true;
+                    ui.close();
+                }
+                if popup_action_row(ui, Some(Icon::Book), "Collections…", w, false).clicked() {
+                    self.desktop.comics.runtime.editing_collections = Some(p.to_owned());
+                    self.desktop.comics.runtime.new_collection.clear();
+                    self.desktop.comics.runtime.focus_input = true;
+                    ui.close();
+                }
+                ui.add_space(2.);
+                ui.separator();
+                ui.add_space(2.);
+                self.hidden_menu(ui, p, w);
+                ui.add_space(2.);
+                ui.separator();
+                ui.add_space(2.);
+                if popup_action_row(ui, Some(Icon::Close), "Remove from library", w, true)
+                    .on_hover_text("Keeps files on disk")
+                    .clicked()
+                {
+                    self.desktop.comics.remove_series(p);
+                    self.save_library();
+                    ui.close();
+                }
+            });
         });
     }
 }

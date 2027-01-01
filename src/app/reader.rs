@@ -20,15 +20,287 @@ pub(super) fn fit_size(size: Vec2, width: f32, height: f32, fit: usize) -> Vec2 
 
 fn choice(ui: &mut Ui, title: &str, value: &mut usize, options: &[&str]) {
     ui.label(title);
-    egui::ComboBox::from_id_salt(title)
-        .width(ui.available_width())
-        .show_index(ui, value, options.len(), |i| options[i]);
+    let current = options.get(*value).copied().unwrap_or("");
+    let btn = dropdown_button(ui, current, ui.available_width(), 27., false, None);
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&btn)
+        .width(btn.rect.width().max(130.))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show(|ui| {
+            popup_frame(ui, btn.rect.width().max(130.) - 12., |ui, w| {
+                for (i, &opt) in options.iter().enumerate() {
+                    if popup_row(ui, opt, Some(*value == i), None, w).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+    if let Some(i) = picked {
+        *value = i;
+    }
 }
 
-fn group(ui: &mut Ui, name: &str) {
-    ui.add_space(9.);
-    ui.label(RichText::new(name).family(desktop::heading_font()).strong());
-    ui.separator();
+pub(super) fn draw_pen(painter: &egui::Painter, center: Pos2, color: Color32) {
+    // Crisp angled pencil (hollow barrel + top eraser cap + pointed nib)
+    let stroke = egui::Stroke::new(1.25, color);
+    let u = Vec2::new(1., -1.).normalized();
+    let v = Vec2::new(1., 1.).normalized();
+    let p = |a: f32, b: f32| center + u * a + v * b;
+    let tip = p(-5.4, 0.);
+    let neck_top = p(-2.2, -1.9);
+    let neck_bot = p(-2.2, 1.9);
+    let cap_top = p(2.8, -1.9);
+    let cap_bot = p(2.8, 1.9);
+    let end_top = p(4.5, -1.9);
+    let end_bot = p(4.5, 1.9);
+    painter.add(egui::Shape::closed_line(
+        vec![tip, neck_top, end_top, end_bot, neck_bot],
+        stroke,
+    ));
+    painter.line_segment([neck_top, neck_bot], egui::Stroke::new(1.0, color));
+    painter.line_segment([cap_top, cap_bot], egui::Stroke::new(1.0, color));
+}
+
+pub(super) fn draw_grid_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let s = 4.6;
+    let g = 1.6;
+    for dx in [-1., 1.] {
+        for dy in [-1., 1.] {
+            let r = Rect::from_center_size(
+                center + Vec2::new(dx * (s + g) * 0.5, dy * (s + g) * 0.5),
+                Vec2::splat(s),
+            );
+            painter.rect_stroke(
+                r,
+                1.2,
+                egui::Stroke::new(1.3, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+pub(super) fn draw_list_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.5, color);
+    for dy in [-3.8, 0., 3.8] {
+        painter.line_segment(
+            [center + Vec2::new(-5.2, dy), center + Vec2::new(5.2, dy)],
+            stroke,
+        );
+    }
+}
+
+pub(super) fn dropdown_button(
+    ui: &mut Ui,
+    label: &str,
+    min_width: f32,
+    height: f32,
+    active: bool,
+    leading: Option<Icon>,
+) -> egui::Response {
+    let font = egui::FontId::proportional(13.);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.into(), font.clone(), ui.visuals().text_color())
+        .size()
+        .x;
+    let left_pad = if leading.is_some() { 28. } else { 11. };
+    let right_pad = 24.;
+    let desired_w = (text_w + left_pad + right_pad).max(min_width);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(desired_w, height), Sense::click());
+    let is_open = active || egui::Popup::is_id_open(ui.ctx(), resp.id);
+    let v = ui.style().interact_selectable(&resp, is_open);
+    let fill = if is_open || resp.hovered() {
+        v.weak_bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let stroke = if is_open || resp.hovered() {
+        v.bg_stroke
+    } else {
+        ui.visuals().window_stroke
+    };
+    ui.painter().rect_filled(r, 7., fill);
+    ui.painter()
+        .rect_stroke(r, 7., stroke, egui::StrokeKind::Inside);
+    let fg = if is_open {
+        desktop::accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    if let Some(icon) = leading {
+        desktop::glyph(ui, r.left_center() + Vec2::new(14., 0.), icon, 14., fg);
+    }
+    ui.painter()
+        .with_clip_rect(r.shrink2(Vec2::new(4., 0.)).intersect(ui.clip_rect()))
+        .text(
+            r.left_center() + Vec2::new(left_pad, 0.),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    desktop::glyph(
+        ui,
+        r.right_center() - Vec2::new(12., 0.),
+        Icon::Down,
+        13.,
+        if is_open || resp.hovered() {
+            fg
+        } else {
+            ui.visuals().weak_text_color()
+        },
+    );
+    resp
+}
+
+pub(super) fn popup_frame(ui: &mut Ui, inner_width: f32, body: impl FnOnce(&mut Ui, f32)) {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(3))
+        .show(ui, |ui| {
+            ui.set_width(inner_width);
+            ui.set_max_width(inner_width);
+            ui.spacing_mut().item_spacing.y = 2.;
+            body(ui, inner_width);
+        });
+}
+
+pub(super) fn popup_row(
+    ui: &mut Ui,
+    label: &str,
+    checked: Option<bool>,
+    trailing: Option<&str>,
+    width: f32,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 28.), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(r, 5., ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let accent = desktop::accent(ui);
+    let mut text_x = r.left() + 9.;
+    if let Some(on) = checked {
+        let box_r = Rect::from_center_size(r.left_center() + Vec2::new(14., 0.), Vec2::splat(15.));
+        ui.painter().rect_filled(
+            box_r,
+            4.,
+            if on {
+                accent.gamma_multiply(0.22)
+            } else {
+                ui.visuals().widgets.inactive.bg_fill
+            },
+        );
+        ui.painter().rect_stroke(
+            box_r,
+            4.,
+            egui::Stroke::new(
+                1.,
+                if on {
+                    accent
+                } else {
+                    ui.visuals().window_stroke.color
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        if on {
+            desktop::glyph(ui, box_r.center(), Icon::Check, 11., accent);
+        }
+        text_x = r.left() + 29.;
+    }
+    let right_reserve = if trailing.is_some() { 34. } else { 8. };
+    let text_color = if checked == Some(true) && !hovered {
+        accent
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter()
+        .with_clip_rect(
+            Rect::from_min_max(
+                Pos2::new(text_x, r.top()),
+                Pos2::new(r.right() - right_reserve, r.bottom()),
+            )
+            .intersect(ui.clip_rect()),
+        )
+        .text(
+            Pos2::new(text_x, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            text_color,
+        );
+    if let Some(t) = trailing {
+        ui.painter().text(
+            r.right_center() - Vec2::new(9., 0.),
+            Align2::RIGHT_CENTER,
+            t,
+            egui::FontId::proportional(12.),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    resp
+}
+
+pub(super) fn popup_action_row(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    width: f32,
+    danger: bool,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 28.), Sense::click());
+    let hovered = resp.hovered();
+    let danger_c = Color32::from_rgb(245, 110, 110);
+    if hovered {
+        ui.painter().rect_filled(
+            r,
+            5.,
+            if danger {
+                danger_c.gamma_multiply(0.16)
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            },
+        );
+    }
+    let fg = if danger && hovered {
+        danger_c
+    } else if danger {
+        danger_c.gamma_multiply(0.9)
+    } else {
+        ui.visuals().text_color()
+    };
+    let mut text_x = r.left() + 9.;
+    if let Some(ic) = icon {
+        desktop::glyph(
+            ui,
+            r.left_center() + Vec2::new(15., 0.),
+            ic,
+            14.,
+            if hovered || danger {
+                fg
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+        text_x = r.left() + 30.;
+    }
+    ui.painter()
+        .with_clip_rect(
+            Rect::from_min_max(
+                Pos2::new(text_x, r.top()),
+                Pos2::new(r.right() - 8., r.bottom()),
+            )
+            .intersect(ui.clip_rect()),
+        )
+        .text(
+            Pos2::new(text_x, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            fg,
+        );
+    resp
 }
 
 pub(super) const MODES: &[&str] = &["Continuous", "Single page", "Double page"];
@@ -151,7 +423,7 @@ impl Lumo {
         }
     }
 
-    pub(super) fn hidden_menu(&mut self, ui: &mut Ui, folder: &Path) {
+    pub(super) fn hidden_menu(&mut self, ui: &mut Ui, folder: &Path, width: f32) {
         let direct = self.desktop.comics.hidden.contains(folder);
         let parent = self.desktop.comics.parent_root(folder);
         let label = if direct {
@@ -159,8 +431,7 @@ impl Lumo {
         } else {
             "Hide series"
         };
-        if ui
-            .button(label)
+        if popup_action_row(ui, Some(Icon::Focus), label, width, false)
             .on_hover_text("Keeps files on disk and in your library")
             .clicked()
         {
@@ -174,8 +445,7 @@ impl Lumo {
                 if root_hidden { "Unhide" } else { "Hide" },
                 series_name(&root)
             );
-            if ui
-                .button(root_label)
+            if popup_action_row(ui, Some(Icon::Focus), &root_label, width, false)
                 .on_hover_text(root.display().to_string())
                 .clicked()
             {
@@ -444,10 +714,14 @@ impl Lumo {
                         self.desktop.shelf_query.clear();
                     }
                     row.context_menu(|ui| {
-                        if ui.button("Delete collection").clicked() {
-                            remove_col = Some(name.clone());
-                            ui.close();
-                        }
+                        popup_frame(ui, 168., |ui, w| {
+                            if popup_action_row(ui, Some(Icon::Close), "Delete collection", w, true)
+                                .clicked()
+                            {
+                                remove_col = Some(name.clone());
+                                ui.close();
+                            }
+                        });
                     });
                 }
                 if let Some(name) = remove_col {
@@ -576,21 +850,6 @@ impl Lumo {
                 self.add_series();
             }
         });
-        if self.doc().is_some_and(|d| d.kind == doc::DocKind::Image) {
-            group(ui, "From viewer");
-            if desktop::item(
-                ui,
-                Icon::Images,
-                "Read images",
-                ui.available_width(),
-                false,
-                false,
-            )
-            .clicked()
-            {
-                self.desktop.shelf = false;
-            }
-        }
     }
 
     pub(super) fn comic_home(&mut self, ui: &mut Ui) {

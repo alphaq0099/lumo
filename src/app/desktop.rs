@@ -1661,16 +1661,17 @@ impl Lumo {
                 } else if width < 220. {
                     38.
                 } else {
-                    186.
+                    188.
                 };
-                ui.add(
+                ui.add_sized(
+                    [(width - extra).max(60.), 28.],
                     egui::TextEdit::singleline(&mut self.desktop.shelf_query)
                         .hint_text(if detail {
                             "Find chapter"
                         } else {
                             "Search series or chapter"
                         })
-                        .desired_width((width - extra).max(60.)),
+                        .align(egui::Align2::LEFT_CENTER),
                 );
                 if !detail {
                     let count = self.desktop.comics.advanced_count();
@@ -1679,7 +1680,7 @@ impl Lumo {
                     } else {
                         "Advanced search".into()
                     };
-                    let btn_rect = ui.next_widget_position();
+                    let before_x = ui.next_widget_position().x;
                     if tool(
                         ui,
                         Icon::Sliders,
@@ -1690,8 +1691,12 @@ impl Lumo {
                         self.desktop.comics.toggle_advanced();
                     }
                     if count > 0 {
-                        ui.painter()
-                            .circle_filled(btn_rect + Vec2::new(22., 6.), 3.5, accent(ui));
+                        let cy = ui.max_rect().center().y;
+                        ui.painter().circle_filled(
+                            Pos2::new(before_x + 22., cy - 9.),
+                            3.5,
+                            accent(ui),
+                        );
                     }
                     if width >= 220. {
                         self.home_sort(ui);
