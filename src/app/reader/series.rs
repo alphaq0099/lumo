@@ -1999,7 +1999,7 @@ impl Lumo {
             }
         }
         if self.desktop.comics.runtime.advanced_open {
-            let visible = self.desktop.comics.filtered_series(false);
+            let visible = self.desktop.comics.searchable_series();
             let mut all_tags = BTreeSet::new();
             let mut titles = Vec::with_capacity(visible.len());
             for folder in &visible {
@@ -2536,15 +2536,51 @@ impl Lumo {
                                         {
                                             close = true;
                                         }
-                                        if ui
-                                            .add_enabled(
-                                                any_active,
-                                                egui::Button::new("Clear")
-                                                    .frame(false)
-                                                    .min_size(Vec2::new(48., 28.)),
-                                            )
-                                            .clicked()
-                                        {
+                                        ui.add_space(3.);
+                                        let clear_resp = ui
+                                            .add_enabled_ui(any_active, |ui| {
+                                                let (cr, resp) = ui.allocate_exact_size(
+                                                    Vec2::new(66., 30.),
+                                                    Sense::click(),
+                                                );
+                                                let hovered = any_active && resp.hovered();
+                                                let fill = if hovered {
+                                                    ui.visuals().widgets.hovered.weak_bg_fill
+                                                } else if any_active {
+                                                    ui.visuals().faint_bg_color
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                };
+                                                let stroke = if hovered {
+                                                    ui.visuals().widgets.hovered.bg_stroke
+                                                } else {
+                                                    ui.visuals().window_stroke
+                                                };
+                                                ui.painter().rect_filled(cr, 7., fill);
+                                                ui.painter().rect_stroke(
+                                                    cr,
+                                                    7.,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                let fg = if !any_active {
+                                                    ui.visuals().weak_text_color()
+                                                } else if hovered {
+                                                    ui.visuals().text_color()
+                                                } else {
+                                                    ui.visuals().text_color().gamma_multiply(0.88)
+                                                };
+                                                ui.painter().text(
+                                                    cr.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    "Clear",
+                                                    egui::FontId::proportional(13.),
+                                                    fg,
+                                                );
+                                                resp
+                                            })
+                                            .inner;
+                                        if clear_resp.clicked() {
                                             clear_all = true;
                                         }
                                     },
@@ -3806,16 +3842,26 @@ impl Lumo {
                                             }
                                             changed = true;
                                         }
-                                        if popup_action_row(
+                                        let is_marked = m.bookmark;
+                                        let accent = desktop::accent(ui);
+                                        if popup_action_row_custom(
                                             ui,
-                                            Some(Icon::Book),
-                                            if m.bookmark {
+                                            if is_marked {
                                                 "Remove bookmark"
                                             } else {
                                                 "Bookmark chapter"
                                             },
                                             w,
                                             false,
+                                            true,
+                                            |ui, c, col| {
+                                                draw_bookmark_icon(
+                                                    ui.painter(),
+                                                    c,
+                                                    if is_marked { accent } else { col },
+                                                    is_marked,
+                                                );
+                                            },
                                         )
                                         .clicked()
                                         {

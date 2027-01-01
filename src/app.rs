@@ -1456,7 +1456,8 @@ impl Lumo {
                 // The OS window resize arrives asynchronously; repaint for a
                 // moment so no stale-geometry frame lingers on screen.
                 self.repaint_until =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(0.8));
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(1.0));
+                ctx.request_repaint();
                 // On entering, show the bars for the configured grace time;
                 // on leaving, bring them back fully.
                 if self.fullscreen {
@@ -3699,6 +3700,15 @@ impl Lumo {
 }
 
 impl eframe::App for Lumo {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let c = if self.desktop.reader && !self.desktop.shelf {
+            self.reader_paper_color()
+        } else {
+            visuals.panel_fill
+        };
+        Color32::from_rgb(c.r(), c.g(), c.b()).to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // One-time startup: theme, remembered window, launch state.
         if !self.startup_done {

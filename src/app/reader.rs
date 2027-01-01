@@ -97,6 +97,41 @@ pub(super) fn draw_search_icon(painter: &egui::Painter, center: Pos2, color: Col
     painter.line_segment([c + Vec2::new(3.1, 3.1), c + Vec2::new(6.2, 6.2)], stroke);
 }
 
+pub(super) fn draw_bookmark_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    color: Color32,
+    filled: bool,
+) {
+    let pts = vec![
+        center + Vec2::new(-4.3, -5.8),
+        center + Vec2::new(4.3, -5.8),
+        center + Vec2::new(4.3, 5.8),
+        center + Vec2::new(0., 2.5),
+        center + Vec2::new(-4.3, 5.8),
+    ];
+    let stroke = egui::Stroke::new(1.35, color);
+    if filled {
+        // Draw concave ribbon as two convex shapes sharing the notch point.
+        let top_l = pts[0];
+        let top_r = pts[1];
+        let bot_r = pts[2];
+        let notch = pts[3];
+        let bot_l = pts[4];
+        painter.add(egui::Shape::convex_polygon(
+            vec![top_l, top_r, notch, bot_l],
+            color,
+            egui::Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![top_r, bot_r, notch],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    painter.add(egui::Shape::closed_line(pts, stroke));
+}
+
 pub(super) fn accent_ink(accent: Color32) -> Color32 {
     if accent.r() as u32 * 3 + accent.g() as u32 * 6 + accent.b() as u32 > 1400 {
         Color32::from_rgb(16, 20, 28)
@@ -311,6 +346,23 @@ pub(super) fn popup_action_row(
     width: f32,
     danger: bool,
 ) -> egui::Response {
+    if let Some(ic) = icon {
+        popup_action_row_custom(ui, label, width, danger, true, |ui, c, col| {
+            desktop::glyph(ui, c, ic, 14., col);
+        })
+    } else {
+        popup_action_row_custom(ui, label, width, danger, false, |_, _, _| {})
+    }
+}
+
+pub(super) fn popup_action_row_custom(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    danger: bool,
+    has_icon: bool,
+    draw_icon: impl FnOnce(&Ui, Pos2, Color32),
+) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 28.), Sense::click());
     let hovered = resp.hovered();
     let danger_c = Color32::from_rgb(245, 110, 110);
@@ -333,18 +385,13 @@ pub(super) fn popup_action_row(
         ui.visuals().text_color()
     };
     let mut text_x = r.left() + 9.;
-    if let Some(ic) = icon {
-        desktop::glyph(
-            ui,
-            r.left_center() + Vec2::new(15., 0.),
-            ic,
-            14.,
-            if hovered || danger {
-                fg
-            } else {
-                ui.visuals().weak_text_color()
-            },
-        );
+    if has_icon {
+        let icon_color = if hovered || danger {
+            fg
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        draw_icon(ui, r.left_center() + Vec2::new(15., 0.), icon_color);
         text_x = r.left() + 30.;
     }
     ui.painter()
@@ -1680,6 +1727,16 @@ impl Library {
         v.sort_by(|a, b| nat_cmp(series_name(a), series_name(b)));
         v
     }
+    pub(super) fn searchable_series(&self) -> Vec<PathBuf> {
+        let mut v: Vec<_> = self
+            .groups
+            .keys()
+            .filter(|p| self.show_hidden || !self.is_hidden(p))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| nat_cmp(series_name(a), series_name(b)));
+        v
+    }
     fn remove_series(&mut self, folder: &Path) {
         self.list.clear();
         self.removed.insert(folder.to_owned());
@@ -2025,4 +2082,31 @@ fn hidden_series_and_folders_persist_and_filter() {
     assert!(restored.hidden.contains(Path::new("Manga/Private")));
     restored.index("Manga/Private/Gamma/01.cbz".into());
     assert!(restored.is_hidden(Path::new("Manga/Private/Gamma")));
+}
+
+#[test]
+fn searchable_series_respects_show_hidden() {
+    let mut lib = Library::default();
+    for file in [
+        "Manga/Public/01.cbz",
+        "Manga/Secret/01.cbz",
+        "Manga/Private/Alpha/01.cbz",
+    ] {
+        lib.index(file.into());
+    }
+    lib.hidden.insert(PathBuf::from("Manga/Secret"));
+    lib.hidden.insert(PathBuf::from("Manga/Private"));
+
+    assert!(!lib.show_hidden);
+    assert_eq!(lib.searchable_series(), vec![PathBuf::from("Manga/Public")]);
+
+    lib.show_hidden = true;
+    assert_eq!(
+        lib.searchable_series(),
+        vec![
+            PathBuf::from("Manga/Private/Alpha"),
+            PathBuf::from("Manga/Public"),
+            PathBuf::from("Manga/Secret"),
+        ]
+    );
 }
