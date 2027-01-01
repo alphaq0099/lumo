@@ -388,6 +388,8 @@ impl Lumo {
                 );
                 if row.clicked() {
                     self.desktop.comics.tag.clear();
+                    self.desktop.comics.type_filter = None;
+                    self.desktop.comics.rating_filter = None;
                     self.desktop.comics.list.clear();
                     self.desktop.starred_only = status == 6;
                     self.desktop.shelf_status = if status == 6 { 0 } else { status };
@@ -433,6 +435,8 @@ impl Lumo {
                     );
                     if row.clicked() {
                         self.desktop.comics.tag.clear();
+                        self.desktop.comics.type_filter = None;
+                        self.desktop.comics.rating_filter = None;
                         self.desktop.comics.list = name.clone();
                         self.desktop.shelf_status = 0;
                         self.desktop.starred_only = false;
@@ -605,13 +609,13 @@ impl Lumo {
         let bounds = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(bounds, 0., ui.visuals().extreme_bg_color);
-        egui::Frame::NONE.inner_margin(20.).show(ui, |ui| {
-            if let Some(folder) = self.desktop.comics.selected.clone() {
+        if let Some(folder) = self.desktop.comics.selected.clone() {
+            egui::Frame::NONE.inner_margin(20.).show(ui, |ui| {
                 self.series_detail(ui, folder);
-                return;
-            }
-            self.homepage(ui);
-        });
+            });
+            return;
+        }
+        self.homepage(ui);
     }
 
     pub(super) fn chapter_panel(&mut self, ui: &mut Ui) {
@@ -1216,6 +1220,8 @@ pub(super) struct Library {
     runtime: series::Runtime,
     tag: String,
     list: String,
+    type_filter: Option<usize>,
+    rating_filter: Option<usize>,
     removed: BTreeSet<PathBuf>,
     hidden: BTreeSet<PathBuf>,
     show_hidden: bool,
@@ -1290,6 +1296,15 @@ fn comics_in(dir: &Path) -> Vec<PathBuf> {
 impl Library {
     pub(super) fn in_series(&self) -> bool {
         self.selected.is_some()
+    }
+    pub(super) fn advanced_count(&self) -> usize {
+        self.runtime.advanced.active_count()
+    }
+    pub(super) fn advanced_open(&self) -> bool {
+        self.runtime.advanced_open
+    }
+    pub(super) fn toggle_advanced(&mut self) {
+        self.runtime.advanced_open = !self.runtime.advanced_open;
     }
     pub(super) fn is_hidden(&self, path: &Path) -> bool {
         self.hidden.iter().any(|h| path.starts_with(h))

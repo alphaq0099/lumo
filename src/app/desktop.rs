@@ -315,36 +315,64 @@ fn row(ui: &mut Ui, label: &str, value: &mut i32) {
                 "Temperature" => ([80, 142, 252], [244, 161, 49]),
                 "Tint" => ([91, 187, 115], [209, 81, 208]),
                 "Vibrance" | "Saturation" => ([68, 158, 181], [219, 123, 94]),
-                _ => ([92; 3], [111; 3]),
+                _ => ([52, 58, 66], [52, 58, 66]),
             };
-            let mut track = egui::Mesh::default();
-            for (pos, rgb) in [(x, a), (x + w, b)] {
-                for dy in [-1.3, 1.3] {
-                    track.colored_vertex(
-                        Pos2::new(pos, y + dy),
-                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                    );
+            let track_h = 8.5;
+            let track_rect = Rect::from_min_max(
+                Pos2::new(x, y - track_h * 0.5),
+                Pos2::new(x + w, y + track_h * 0.5),
+            );
+            let is_gradient = matches!(label, "Temperature" | "Tint" | "Vibrance" | "Saturation");
+            if is_gradient {
+                let mut track = egui::Mesh::default();
+                for (pos, rgb) in [(x, a), (x + w, b)] {
+                    for dy in [-track_h * 0.45, track_h * 0.45] {
+                        track.colored_vertex(
+                            Pos2::new(pos, y + dy),
+                            Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                        );
+                    }
                 }
-            }
-            track.add_triangle(0, 1, 2);
-            track.add_triangle(1, 2, 3);
-            paint.add(egui::Shape::mesh(track));
-            let knob = x + w * (*value + 100) as f32 / 200.;
-            if *value != 0 && matches!(label, "Brightness" | "Contrast" | "Highlights" | "Shadows")
-            {
-                paint.line_segment(
-                    [Pos2::new(x + w * 0.5, y), Pos2::new(knob, y)],
-                    Stroke::new(2.6, accent(ui)),
+                track.add_triangle(0, 1, 2);
+                track.add_triangle(1, 2, 3);
+                paint.add(egui::Shape::mesh(track));
+                paint.rect_stroke(
+                    track_rect,
+                    4.,
+                    Stroke::new(1., Color32::from_black_alpha(60)),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                paint.rect_filled(
+                    track_rect,
+                    track_h * 0.5,
+                    ui.visuals().widgets.inactive.bg_fill,
                 );
             }
-            paint.circle_filled(
-                Pos2::new(x + w * (*value + 100) as f32 / 200., y),
-                5.,
-                if response.hovered() || response.dragged() {
-                    accent(ui)
-                } else {
-                    ui.visuals().text_color()
-                },
+            let knob_x = x + w * (*value + 100) as f32 / 200.;
+            if *value != 0 && !is_gradient {
+                let mid = x + w * 0.5;
+                let fill_rect = Rect::from_min_max(
+                    Pos2::new(mid.min(knob_x), y - track_h * 0.5),
+                    Pos2::new(mid.max(knob_x), y + track_h * 0.5),
+                );
+                paint.rect_filled(fill_rect, track_h * 0.5, accent(ui));
+            }
+            let handle = Rect::from_center_size(Pos2::new(knob_x, y), Vec2::new(12., 18.));
+            let active = response.hovered() || response.dragged();
+            paint.rect_filled(handle, 4., ui.visuals().panel_fill);
+            paint.rect_stroke(
+                handle,
+                4.,
+                Stroke::new(
+                    1.5,
+                    if active {
+                        accent(ui)
+                    } else {
+                        ui.visuals().text_color().gamma_multiply(0.85)
+                    },
+                ),
+                egui::StrokeKind::Inside,
             );
             ui.add(egui::DragValue::new(value).range(-100..=100));
             if tool(ui, Icon::RotateL, "Reset value", false, 22.) {
@@ -1628,6 +1656,13 @@ impl Lumo {
             .min((end - left).max(0.));
             ui.add_space((center - width / 2. - left).min(end - left - width).max(0.));
             if shelf && width > 145. {
+                let extra = if detail {
+                    8.
+                } else if width < 220. {
+                    38.
+                } else {
+                    186.
+                };
                 ui.add(
                     egui::TextEdit::singleline(&mut self.desktop.shelf_query)
                         .hint_text(if detail {
@@ -1635,10 +1670,32 @@ impl Lumo {
                         } else {
                             "Search series or chapter"
                         })
-                        .desired_width(width - if detail || width < 220. { 8. } else { 152. }),
+                        .desired_width((width - extra).max(60.)),
                 );
-                if !detail && width >= 220. {
-                    self.home_sort(ui);
+                if !detail {
+                    let count = self.desktop.comics.advanced_count();
+                    let label = if count > 0 {
+                        format!("Advanced search ({count} active)")
+                    } else {
+                        "Advanced search".into()
+                    };
+                    let btn_rect = ui.next_widget_position();
+                    if tool(
+                        ui,
+                        Icon::Sliders,
+                        &label,
+                        self.desktop.comics.advanced_open() || count > 0,
+                        28.,
+                    ) {
+                        self.desktop.comics.toggle_advanced();
+                    }
+                    if count > 0 {
+                        ui.painter()
+                            .circle_filled(btn_rect + Vec2::new(22., 6.), 3.5, accent(ui));
+                    }
+                    if width >= 220. {
+                        self.home_sort(ui);
+                    }
                 }
             } else if !shelf && width >= 105. {
                 if tool(ui, Icon::Prev, "Previous page", false, 30.) {
