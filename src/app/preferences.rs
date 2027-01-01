@@ -1,6 +1,10 @@
 use super::*;
 use egui::{RichText, ScrollArea, Ui};
 use icons::Icon;
+
+fn heading(text: &str) -> RichText {
+    RichText::new(text).family(desktop::heading_font()).strong()
+}
 const CATEGORIES: [(&str, Icon); 11] = [
     ("General", Icon::Settings),
     ("Appearance", Icon::Sun),
@@ -158,7 +162,7 @@ preferences! {
 0 remember_win:bool=1.,"Remember window position and size",Toggle;
 0 start_fs:bool=0.,"Start in fullscreen",Toggle;
 0 history_limit:usize=50.,"Session history limit",Number(1.,500.," images");
-1 theme:usize=0.,"Theme",Choice(&["Graphite","Light","System","Midnight","Black"]);
+1 theme:usize=0.,"Color scheme",Choice(&["Graphite","Light","System","Midnight","Black","Frosted Glass"]);
 1 light_accent:u32=1662620.,"Light theme accent",Color;
 1 accent_color:u32=9357823.,"Dark theme accent",Color;
 1 view_bg:u32=0.,"Image background · dark",Color;
@@ -187,11 +191,14 @@ preferences! {
 4 read_mode:usize=0.,"Reading mode",Choice(reader::MODES);
 4 rtl:bool=0.,"Right-to-left navigation",Toggle;
 4 cover:bool=1.,"Separate cover in double page",Toggle;
-4 chapters:bool=0.,"Turn to next archive at end",Toggle;
+4 chapters:bool=1.,"Turn to next archive at end",Toggle;
 4 auto_reader:bool=1.,"Open comic archives in Reader",Toggle;
+4 reader_fit:usize=0.,"Fit pages",Choice(reader::FITS);
 4 reader_width:f32=85.,"Page width",Number(30.,100.," %");
 4 max_width:f32=0.,"Maximum width (0 disables)",Number(0.,8192.," px");
 4 gap:f32=4.,"Page gap",Number(0.,100.," px");
+4 progress_edge:usize=0.,"Progress bar",Choice(reader::EDGES);
+4 paper:usize=0.,"Reader theme",Choice(reader::PAPER);
 4 reader_bg:u32=1184534.,"Page background · dark",Color;
 4 light_reader_bg:u32=0xe7ecf2 as f32,"Page background · light",Color;
 4 autoscroll_speed:f32=0.7,"Scroll speed",Number(0.05,5.," ×");
@@ -320,7 +327,7 @@ impl Lumo {
                 ui.spacing_mut().interact_size.y = 26.;
                 ui.spacing_mut().item_spacing = Vec2::new(8., 6.);
                 ui.horizontal(|ui| {
-                    ui.heading("Preferences");
+                    ui.label(heading("Preferences").heading());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.dialog.query)
@@ -391,24 +398,27 @@ impl Lumo {
                                     }
                                     let group_match =
                                         query.is_empty() || name.to_lowercase().contains(&query);
-                                    let mut heading = false;
+                                    let mut has_heading = false;
                                     for item in ITEMS.iter().filter(|i| {
                                         i.group == g
                                             && (group_match
                                                 || i.name.to_lowercase().contains(&query))
                                     }) {
-                                        if !heading {
-                                            ui.label(RichText::new(name).size(17.).strong());
+                                        if !has_heading {
+                                            ui.label(heading(name).size(17.));
                                             ui.separator();
-                                            heading = true;
+                                            has_heading = true;
                                         }
                                         matches += 1;
                                         if query.is_empty() {
                                             let section = match item.key {
-                                                "zoom_indicator" => "Zoom feedback",
+                                                "fit_mode" => "Zoom options",
                                                 "chrome_hide_secs" => "Fullscreen",
                                                 "slide_secs" => "Slideshow",
-                                                "reader_width" => "Page layout",
+                                                "reader_fit" => "Page layout",
+                                                "progress_edge" => "Appearance",
+                                                "theme" => "Theme",
+                                                "ui_scale" => "Interface",
                                                 "autoscroll_speed" => "Scrolling",
                                                 "edges" => "Browsing",
                                                 "confirm_save" => "Original files",
@@ -418,10 +428,32 @@ impl Lumo {
                                                 _ => "",
                                             };
                                             if !section.is_empty() {
-                                                ui.add_space(5.);
-                                                ui.strong(section);
+                                                ui.add_space(15.);
+                                                ui.label(heading(section));
                                                 ui.separator();
                                             }
+                                        }
+                                        if item.key=="light_accent" {
+                                            ui.horizontal_wrapped(|ui|{
+                                                ui.label("Accent palette");
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                                    ui.add_space(30.);
+                                                    for (name,light,dark) in [
+                                                        ("Rose",0xa32353,0xff92b8),("Amber",0x915300,0xffc268),
+                                                        ("Mint",0x006958,0x60dfbc),("Teal",0x006886,0x64d5ed),
+                                                        ("Violet",0x6737bd,0xc4a1ff),("Sky",0x195e9c,0x8ec9ff)
+                                                    ] {
+                                                        let (r,res)=ui.allocate_exact_size(Vec2::splat(26.),egui::Sense::click());
+                                                        let selected=self.prefs.light_accent==light && self.prefs.accent_color==dark;
+                                                        ui.painter().circle_filled(r.center(),9.,Self::bg_color(if ui.visuals().dark_mode {dark}else{light}));
+                                                        if selected || res.hovered() {ui.painter().circle_stroke(r.center(),12.,egui::Stroke::new(if selected {2.}else{1.},ui.visuals().text_color()));}
+                                                        if res.on_hover_text(format!("{name} · Set light and dark accents")).clicked(){
+                                                            self.prefs.light_accent=light;
+                                                            self.prefs.accent_color=dark;
+                                                        }
+                                                    }
+                                                });
+                                            });
                                         }
                                         let mut v = self.prefs.get(item.key);
                                         let enabled = match item.key {
@@ -436,8 +468,8 @@ impl Lumo {
                                     }
                                     if group_match {
                                         matches += 1;
-                                        if !heading {
-                                            ui.heading(name);
+                                        if !has_heading {
+                                            ui.label(heading(name).size(17.));
                                             ui.separator();
                                         }
                                         self.extra_settings(ui, g);
@@ -543,22 +575,35 @@ impl Lumo {
                 );
             }
             7 => {
+                ui.add_space(14.);
+                ui.label(heading("Performance presets"));
+                ui.separator();
+                ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {
                     for (name, mb, low) in [
                         ("Eco", 64., true),
                         ("Balanced", 128., false),
                         ("Performance", 512., false),
                     ] {
-                        if ui.button(name).clicked() {
+                        let selected = self.prefs.low_memory == low && self.prefs.cache_mb == mb;
+                        if ui
+                            .add(egui::Button::new(name).selected(selected))
+                            .on_hover_text(format!("{mb} MB image cache"))
+                            .clicked()
+                        {
                             self.prefs.low_memory = low;
                             self.prefs.cache_mb = mb;
                         }
                     }
                 });
+                ui.add_space(16.);
+                ui.label(heading("Cache usage"));
+                ui.separator();
                 ui.label(format!(
                     "Decoded images · {:.1} MB",
                     self.cache_bytes as f32 / 1048576.
                 ));
+                ui.add_space(6.);
                 if ui.button("Clear thumbnail cache").clicked() {
                     self.desktop.previews.clear();
                 }
@@ -572,7 +617,7 @@ impl Lumo {
                     }
                 }
                 ui.separator();
-                ui.strong("Supported image formats");
+                ui.label(heading("Supported image formats"));
                 ui.label(crate::archive::ALL_EXTS.join(" · "));
                 #[cfg(windows)]
                 if ui.button("Open Windows Default Apps").clicked() {
@@ -583,13 +628,15 @@ impl Lumo {
             }
             10 => {
                 ui.label(format!("lumo {}", env!("CARGO_PKG_VERSION")));
-                if ui.button("Check now").clicked() {
-                    self.start_update_check(ui.ctx());
-                    self.dialog.open = false;
-                }
-                if ui.button("Release notes").clicked() {
-                    crate::update::open_releases_page();
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Check now").clicked() {
+                        self.start_update_check(ui.ctx());
+                        self.dialog.open = false;
+                    }
+                    if ui.button("Release notes").clicked() {
+                        crate::update::open_releases_page();
+                    }
+                });
             }
             _ => {}
         }
@@ -733,4 +780,12 @@ fn shortcut_choices_are_valid() {
         );
     }
     assert_eq!(Settings::parse("theme_light = 1").unwrap().theme, 1);
+}
+
+#[test]
+fn frosted_palette_round_trip() {
+    let settings =
+        Settings::parse("theme = 5\nlight_accent = 6764477\naccent_color = 12886527").unwrap();
+    assert_eq!(settings.theme, 5);
+    assert_eq!(Settings::parse(&settings.serialize()), Some(settings));
 }

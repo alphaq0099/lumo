@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 /// Extensions we consider images (used for listing archive members and
 /// deciding whether a stray file counts as a page).
 pub const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "tga", "ico", "cur",
-    "qoi", "dds", "ppm", "pgm", "pbm", "pnm", "avif", "jxl", "heic", "heif", "svg", "svgz",
-    "exr", "hdr", "ff",
+    "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "tga", "ico", "cur", "qoi",
+    "dds", "ppm", "pgm", "pbm", "pnm", "avif", "jxl", "heic", "heif", "svg", "svgz", "exr", "hdr",
+    "ff",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,21 +30,30 @@ pub enum DocKind {
 pub enum PageSource {
     File(PathBuf),
     /// A file inside a zip-based container (CBZ/ZIP/EPUB).
-    ZipMember { path: PathBuf, name: String },
+    ZipMember {
+        path: PathBuf,
+        name: String,
+    },
     /// A file inside a rar container (CBR/RAR).
-    RarMember { path: PathBuf, name: String },
+    RarMember {
+        path: PathBuf,
+        name: String,
+    },
     /// Page `index` (0-based) of a PDF.
-    PdfPage { path: PathBuf, index: i32 },
+    PdfPage {
+        path: PathBuf,
+        index: i32,
+    },
 }
 
 impl PageSource {
     pub fn describe(&self) -> String {
         match self {
             PageSource::File(p) => p.display().to_string(),
-            PageSource::ZipMember { name, .. } | PageSource::RarMember { name, .. } => {
-                name.clone()
+            PageSource::ZipMember { name, .. } | PageSource::RarMember { name, .. } => name.clone(),
+            PageSource::PdfPage { path, index } => {
+                format!("{} · page {}", path.display(), index + 1)
             }
-            PageSource::PdfPage { path, index } => format!("{} · page {}", path.display(), index + 1),
         }
     }
 }
@@ -53,7 +62,6 @@ impl PageSource {
 #[derive(Debug)]
 pub struct Document {
     #[allow(dead_code)] // `path` reserved for rename/relate features; `kind` drives labels
-
     pub path: PathBuf,
     pub label: String,
     pub kind: DocKind,
@@ -99,7 +107,10 @@ pub fn expand(path: &Path) -> Document {
                 kind: DocKind::Album,
                 pages: names
                     .into_iter()
-                    .map(|name| PageSource::ZipMember { path: path.into(), name })
+                    .map(|name| PageSource::ZipMember {
+                        path: path.into(),
+                        name,
+                    })
                     .collect(),
                 error: None,
             },
@@ -125,7 +136,10 @@ pub fn expand(path: &Path) -> Document {
                 kind: DocKind::Album,
                 pages: names
                     .into_iter()
-                    .map(|name| PageSource::RarMember { path: path.into(), name })
+                    .map(|name| PageSource::RarMember {
+                        path: path.into(),
+                        name,
+                    })
                     .collect(),
                 error: None,
             },
@@ -151,7 +165,10 @@ pub fn expand(path: &Path) -> Document {
             #[cfg(feature = "pdf")]
             pages: match crate::pdf::pdf_page_count(path) {
                 Ok(count) => (0..count)
-                    .map(|index| PageSource::PdfPage { path: path.into(), index })
+                    .map(|index| PageSource::PdfPage {
+                        path: path.into(),
+                        index,
+                    })
                     .collect(),
                 Err(e) => {
                     return Document {

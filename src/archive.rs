@@ -39,7 +39,9 @@ pub fn zip_image_names(path: &Path) -> anyhow::Result<Vec<String>> {
 
 /// Ordered image member names of a rar container (CBR / RAR).
 pub fn rar_image_names(path: &Path) -> anyhow::Result<Vec<String>> {
-    let listing = unrar::Archive::new(path).open_for_listing().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let listing = unrar::Archive::new(path)
+        .open_for_listing()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut names: Vec<String> = Vec::new();
     for entry in listing {
         let header = entry.map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -69,7 +71,9 @@ impl Default for ZipPool {
 
 impl ZipPool {
     pub fn new() -> Self {
-        Self { pools: HashMap::new() }
+        Self {
+            pools: HashMap::new(),
+        }
     }
 
     pub fn read_member(&mut self, path: &Path, name: &str) -> anyhow::Result<Vec<u8>> {

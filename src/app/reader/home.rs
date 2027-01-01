@@ -1,0 +1,720 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Home {
+    pub(super) activity: BTreeMap<PathBuf, Arrival>,
+    batch: u64,
+    list_view: bool,
+    size: u16,
+    sort: usize,
+    disabled: [bool; 4],
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Arrival {
+    added: u64,
+    updated: u64,
+    pub(super) new_count: usize,
+    chapters: BTreeSet<PathBuf>,
+}
+
+impl Library {
+    // Record one complete discovery batch. Reopening the same library is a no-op.
+    pub(super) fn record_arrivals(&mut self) -> bool {
+        let home = &mut self.runtime.data.home;
+        let batch = home.batch + 1;
+        let mut changed = false;
+        for (folder, ids) in &self.groups {
+            let a = home.activity.entry(folder.clone()).or_default();
+            let before = a.chapters.len();
+            for &i in ids {
+                if let Ok(path) = self.paths[i].strip_prefix(folder) {
+                    if !a.chapters.contains(path) {
+                        a.chapters.insert(path.to_owned());
+                    }
+                }
+            }
+            let delta = a.chapters.len() - before;
+            if delta == 0 {
+                continue;
+            }
+            changed = true;
+            if before == 0 {
+                a.added = batch;
+            } else {
+                a.new_count += delta;
+                a.updated = batch;
+            }
+        }
+        if changed {
+            home.batch = batch;
+        }
+        changed
+    }
+}
+
+fn heading(ui: &mut Ui, title: &str, n: usize) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .family(desktop::heading_font())
+                .size(17.),
+        );
+        if n > 0 {
+            ui.weak(n.to_string());
+        }
+    });
+    ui.add_space(3.);
+}
+fn names(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
+}
+struct Tile {
+    label: String,
+    caption: String,
+    ids: Vec<usize>,
+    folder: Option<PathBuf>,
+}
+
+impl Lumo {
+    pub(in crate::app) fn home_sort(&mut self, ui: &mut Ui) {
+        let labels = [
+            "Title A–Z",
+            "Title Z–A",
+            "Recently added",
+            "Last updated",
+            "Most chapters",
+        ];
+        let home = &mut self.desktop.comics.runtime.data.home;
+        home.sort = home.sort.min(labels.len() - 1);
+        if egui::ComboBox::from_id_salt("library-sort")
+            .width(138.)
+            .show_index(ui, &mut home.sort, labels.len(), |i| labels[i])
+            .changed()
+        {
+            self.save_library();
+        }
+    }
+    fn home_cover(&mut self, ui: &Ui, id: usize, r: Rect) {
+        if !ui.is_rect_visible(r) {
+            return;
+        }
+        let p = ui.painter();
+        p.rect_filled(r, 5., ui.visuals().extreme_bg_color);
+        if let Some(Ok(t)) = self.preview(ui.ctx(), (usize::MAX, id), false) {
+            let dst = Rect::from_center_size(
+                r.center(),
+                fit_size(t.size_vec2(), r.width(), r.height(), 2),
+            );
+            p.add(
+                egui::epaint::RectShape::filled(dst, 4., Color32::WHITE)
+                    .with_texture(t.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))),
+            );
+        } else {
+            desktop::glyph(
+                ui,
+                r.center(),
+                Icon::Book,
+                18.,
+                ui.visuals().weak_text_color(),
+            );
+        }
+    }
+    fn home_strip(&mut self, ui: &mut Ui, title: &str, tiles: Vec<Tile>) {
+        if tiles.is_empty() {
+            return;
+        }
+        heading(ui, title, tiles.len());
+        egui::ScrollArea::horizontal()
+            .id_salt(title)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.;
+                    for tile in tiles {
+                        let (r, res) = ui.allocate_exact_size(Vec2::new(224., 88.), Sense::click());
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
+                        let hover = res.hovered();
+                        ui.painter().rect_filled(
+                            r,
+                            8.,
+                            if hover {
+                                ui.visuals().widgets.hovered.weak_bg_fill
+                            } else {
+                                ui.visuals().widgets.inactive.weak_bg_fill
+                            },
+                        );
+                        ui.painter().rect_stroke(
+                            r,
+                            8.,
+                            if hover {
+                                egui::Stroke::new(1., desktop::accent(ui))
+                            } else {
+                                ui.visuals().window_stroke
+                            },
+                            egui::StrokeKind::Inside,
+                        );
+                        for (j, &id) in tile.ids.iter().enumerate().rev() {
+                            self.home_cover(
+                                ui,
+                                id,
+                                Rect::from_min_size(
+                                    r.min + Vec2::new(8. + j as f32 * 6., 8.),
+                                    Vec2::new(50., 72.),
+                                ),
+                            );
+                        }
+                        let x = if tile.folder.is_some() { 68. } else { 79. };
+                        let mut job = egui::text::LayoutJob::simple(
+                            tile.label.clone(),
+                            egui::FontId::new(14., desktop::heading_font()),
+                            ui.visuals().text_color(),
+                            r.width() - x - 9.,
+                        );
+                        job.wrap.max_rows = 2;
+                        ui.painter().galley(
+                            r.min + Vec2::new(x, 14.),
+                            ui.painter().layout_job(job),
+                            ui.visuals().text_color(),
+                        );
+                        ui.painter().text(
+                            r.min + Vec2::new(x, 57.),
+                            Align2::LEFT_TOP,
+                            &tile.caption,
+                            egui::FontId::proportional(12.),
+                            if title == "Updated series" {
+                                desktop::accent(ui)
+                            } else {
+                                ui.visuals().weak_text_color()
+                            },
+                        );
+                        if res.on_hover_text(&tile.label).clicked() {
+                            if let Some(folder) = tile.folder {
+                                self.desktop.comics.selected = Some(folder);
+                            } else {
+                                self.desktop.comics.tag.clear();
+                                self.desktop.comics.list = tile.label;
+                            }
+                        }
+                    }
+                });
+            });
+        ui.add_space(13.);
+    }
+
+    pub(super) fn homepage(&mut self, ui: &mut Ui) {
+        let query = self.desktop.shelf_query.trim().to_lowercase();
+        let lib = &self.desktop.comics;
+        let main = lib.list.is_empty()
+            && !self.desktop.starred_only
+            && self.desktop.shelf_status == 0
+            && query.is_empty();
+        let hidden_view = lib.show_hidden && self.desktop.shelf_status == 7;
+        let title = if !query.is_empty() {
+            "Search results"
+        } else if !lib.list.is_empty() {
+            &lib.list
+        } else if self.desktop.starred_only {
+            "Favorites"
+        } else if hidden_view {
+            "Hidden"
+        } else if self.desktop.shelf_status > 0 {
+            series::STATUS[self.desktop.shelf_status]
+        } else {
+            "Library"
+        }
+        .to_owned();
+        let mut entries = Vec::new();
+        let mut tags = BTreeSet::new();
+        let mut collections: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for folder in lib.filtered_series(hidden_view) {
+            let book = lib.book(&folder);
+            let ids = &lib.groups[&folder];
+            if !hidden_view {
+                for list in names(&book.lists) {
+                    collections.entry(list.into()).or_default().push(ids[0]);
+                }
+            }
+            tags.extend(names(&book.tags).map(String::from));
+            if (!lib.list.is_empty() && !names(&book.lists).any(|v| v == lib.list))
+                || (self.desktop.starred_only && !lib.stars.contains(&folder))
+                || (!hidden_view
+                    && self.desktop.shelf_status != 0
+                    && book.status != self.desktop.shelf_status)
+            {
+                continue;
+            }
+            if !query.is_empty()
+                && !book.tags.to_lowercase().contains(&query)
+                && !book.lists.to_lowercase().contains(&query)
+                && !ids.iter().any(|&i| {
+                    lib.paths[i]
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+                })
+            {
+                continue;
+            }
+            entries.push(folder);
+        }
+        let home = &lib.runtime.data.home;
+        match home.sort {
+            1 => entries.reverse(),
+            2 => entries
+                .sort_by_key(|p| std::cmp::Reverse(home.activity.get(p).map_or(0, |a| a.added))),
+            3 => entries.sort_by_key(|p| {
+                std::cmp::Reverse(home.activity.get(p).map_or(0, |a| a.updated.max(a.added)))
+            }),
+            4 => entries.sort_by_key(|p| std::cmp::Reverse(lib.groups[p].len())),
+            _ => {}
+        }
+        let mut changed = false;
+        let mut flip_hidden = false;
+        let mut folder_toggle: Option<(PathBuf, bool)> = None;
+        let folders_snapshot: Vec<_> = self.desktop.comics.folders.iter().cloned().collect();
+        let hidden_snapshot = self.desktop.comics.hidden.clone();
+        let show_hidden_now = self.desktop.comics.show_hidden;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(&title)
+                    .family(desktop::heading_font())
+                    .size(20.),
+            );
+            let home = &mut self.desktop.comics.runtime.data.home;
+            if home.size == 0 {
+                home.size = 156;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("Customize", |ui| {
+                    ui.strong("Homepage sections");
+                    for (i, name) in [
+                        "Continue reading",
+                        "Recently added",
+                        "My collections",
+                        "Updated series",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        let mut enabled = !home.disabled[i];
+                        if ui.checkbox(&mut enabled, *name).changed() {
+                            home.disabled[i] = !enabled;
+                            changed = true;
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Restore layout").clicked() {
+                        home.disabled = [false; 4];
+                        home.size = 156;
+                        home.list_view = false;
+                        changed = true;
+                    }
+                    ui.separator();
+                    let mut show_hidden = show_hidden_now;
+                    if ui
+                        .checkbox(&mut show_hidden, "Show hidden items")
+                        .on_hover_text("Reveal hidden series and folders for this session")
+                        .changed()
+                    {
+                        flip_hidden = true;
+                    }
+                    if show_hidden_now && !folders_snapshot.is_empty() {
+                        ui.add_space(4.);
+                        ui.strong("Hidden folders");
+                        for root in &folders_snapshot {
+                            let mut concealed = hidden_snapshot.contains(root);
+                            if ui
+                                .checkbox(&mut concealed, series_name(root))
+                                .on_hover_text(root.display().to_string())
+                                .changed()
+                            {
+                                folder_toggle = Some((root.clone(), concealed));
+                            }
+                        }
+                    }
+                });
+                if ui.selectable_label(home.list_view, "List").clicked() {
+                    home.list_view = true;
+                    changed = true;
+                }
+                if ui.selectable_label(!home.list_view, "Grid").clicked() {
+                    home.list_view = false;
+                    changed = true;
+                }
+                if !home.list_view && ui.available_width() > 115. {
+                    ui.spacing_mut().slider_width = 94.;
+                    changed |= ui
+                        .add(egui::Slider::new(&mut home.size, 130..=220).show_value(false))
+                        .on_hover_text("Cover size")
+                        .changed();
+                }
+            });
+        });
+        if changed {
+            self.save_library();
+        }
+        if flip_hidden {
+            self.toggle_show_hidden();
+        }
+        if let Some((root, concealed)) = folder_toggle {
+            self.set_hidden(root, concealed);
+        }
+        ui.add_space(9.);
+        let disabled = self.desktop.comics.runtime.data.home.disabled;
+        let key = (
+            self.desktop.shelf_status,
+            self.desktop.starred_only,
+            self.desktop.comics.list.clone(),
+            query.is_empty(),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt(("home", key))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if main {
+                    if !disabled[0]
+                        && let Some(folder) = self.desktop.comics.last_folder()
+                    {
+                        let ids = self.desktop.comics.chapters(&folder);
+                        if !ids.is_empty() {
+                            heading(ui, "Continue reading", 0);
+                            self.desktop.comics.fetch_info(&ids, ui.ctx());
+                            self.hero(ui, &folder, &ids, true);
+                            ui.add_space(14.);
+                        }
+                    }
+                    for updated in [false, true] {
+                        if updated && !disabled[2] {
+                            let cards = collections
+                                .iter()
+                                .map(|(name, ids)| Tile {
+                                    label: name.clone(),
+                                    caption: format!("{} series", ids.len()),
+                                    ids: ids.iter().take(3).copied().collect(),
+                                    folder: None,
+                                })
+                                .collect();
+                            self.home_strip(ui, "My collections", cards);
+                        }
+                        if disabled[if updated { 3 } else { 1 }] {
+                            continue;
+                        }
+                        let lib = &self.desktop.comics;
+                        let activity = &lib.runtime.data.home.activity;
+                        let mut ordered: Vec<_> = entries
+                            .iter()
+                            .filter_map(|p| {
+                                let a = activity.get(p)?;
+                                if updated && a.new_count == 0 {
+                                    return None;
+                                }
+                                Some((if updated { a.updated } else { a.added }, p, a.new_count))
+                            })
+                            .collect();
+                        ordered.sort_by_key(|v| std::cmp::Reverse(v.0));
+                        let tiles = ordered
+                            .into_iter()
+                            .take(if updated { usize::MAX } else { 10 })
+                            .map(|(_, p, new)| {
+                                let ids = &lib.groups[p];
+                                let n = if updated { new } else { ids.len() };
+                                Tile {
+                                    label: series_name(p).into(),
+                                    caption: format!(
+                                        "{n} {}chapter{}",
+                                        if updated { "new " } else { "" },
+                                        if n == 1 { "" } else { "s" }
+                                    ),
+                                    ids: vec![ids[0]],
+                                    folder: Some(p.clone()),
+                                }
+                            })
+                            .collect();
+                        self.home_strip(
+                            ui,
+                            if updated {
+                                "Updated series"
+                            } else {
+                                "Recently added"
+                            },
+                            tiles,
+                        );
+                    }
+                }
+                let lib = &self.desktop.comics;
+                let selected = lib.tag.clone();
+                if !selected.is_empty() {
+                    entries.retain(|p| names(&lib.book(p).tags).any(|v| v == selected));
+                }
+                ui.horizontal(|ui| {
+                    heading(
+                        ui,
+                        if main { "All comics" } else { "Series" },
+                        entries.len(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !tags.is_empty() || !selected.is_empty() {
+                            egui::ComboBox::from_id_salt("tag-filter")
+                                .selected_text(if selected.is_empty() {
+                                    "All tags"
+                                } else {
+                                    &selected
+                                })
+                                .show_ui(ui, |ui| {
+                                    let tag = &mut self.desktop.comics.tag;
+                                    ui.selectable_value(tag, String::new(), "All tags");
+                                    for name in tags {
+                                        ui.selectable_value(tag, name.clone(), name);
+                                    }
+                                });
+                        }
+                    });
+                });
+                ui.add_space(6.);
+                if entries.is_empty() {
+                    ui.weak("No matching series");
+                    if ui.button("Show all comics").clicked() {
+                        self.desktop.starred_only = false;
+                        self.desktop.shelf_status = 0;
+                        self.desktop.comics.list.clear();
+                        self.desktop.comics.tag.clear();
+                        self.desktop.shelf_query.clear();
+                    }
+                    return;
+                }
+                let home = &self.desktop.comics.runtime.data.home;
+                let list = home.list_view;
+                let width = ui.available_width();
+                let cols = if list {
+                    1
+                } else {
+                    ((width + 12.) / (home.size.clamp(130, 220) as f32 + 12.))
+                        .floor()
+                        .max(1.) as usize
+                };
+                let w = if list {
+                    width
+                } else {
+                    ((width + 12.) / cols as f32 - 12.).min(home.size as f32 * 1.2)
+                };
+                let h = if list { 84. } else { w * 1.22 + 62. };
+                let rows = entries.len().div_ceil(cols);
+                let (area, _) = ui
+                    .allocate_exact_size(Vec2::new(width, rows as f32 * (h + 12.)), Sense::hover());
+                let start = ((ui.clip_rect().top() - area.top()) / (h + 12.)) as usize;
+                let end = (((ui.clip_rect().bottom() - area.top()) / (h + 12.)).ceil() as usize)
+                    .min(rows);
+                for row in start..end {
+                    for (col, p) in entries.iter().skip(row * cols).take(cols).enumerate() {
+                        let r = Rect::from_min_size(
+                            area.min + Vec2::new(col as f32 * (w + 12.), row as f32 * (h + 12.)),
+                            Vec2::new(w, h),
+                        );
+                        self.home_card(ui, p, r, list);
+                    }
+                }
+            });
+    }
+
+    fn home_card(&mut self, ui: &mut Ui, p: &Path, r: Rect, list: bool) {
+        let lib = &self.desktop.comics;
+        let Some(ids) = lib.groups.get(p) else { return };
+        let id = ids[0];
+        let count = ids.len();
+        let marked = lib.stars.contains(p);
+        let stats = lib.series_pages(ids);
+        let book = lib.book(p);
+        let base = ui.scope_id().with(p);
+        let y = if list { r.center().y } else { r.bottom() - 18. };
+        let dots = Rect::from_center_size(Pos2::new(r.right() - 18., y), Vec2::splat(26.));
+        let star = dots.translate(Vec2::new(-28., 0.));
+        let hit = ui.interact(r, base, Sense::click());
+        let fav = ui
+            .interact(star, base.with("fav"), Sense::click())
+            .on_hover_text(if marked {
+                "Remove favorite"
+            } else {
+                "Favorite series"
+            });
+        let menu = ui
+            .interact(dots, base.with("more"), Sense::click())
+            .on_hover_text("Series options");
+        let hover = ui.rect_contains_pointer(r);
+        let paint = ui.painter();
+        let accent = desktop::accent(ui);
+        paint.rect_filled(
+            r,
+            8.,
+            if hover {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            },
+        );
+        if hover {
+            paint.rect_stroke(
+                r,
+                8.,
+                egui::Stroke::new(1.5, accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let cover = if list {
+            Rect::from_min_size(r.min + Vec2::splat(7.), Vec2::new(52., 70.))
+        } else {
+            Rect::from_min_max(r.min + Vec2::splat(5.), r.max - Vec2::new(5., 58.))
+        };
+        self.home_cover(ui, id, cover);
+        let x = if list {
+            cover.right() + 13.
+        } else {
+            r.left() + 9.
+        };
+        let right = if list {
+            star.left() - 8.
+        } else {
+            r.right() - 8.
+        };
+        let title = series_name(p);
+        let text = paint.with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
+            Pos2::new(x, r.top()),
+            Pos2::new(right, r.bottom()),
+        )));
+        text.text(
+            Pos2::new(
+                x,
+                if list {
+                    r.top() + 10.
+                } else {
+                    cover.bottom() + 6.
+                },
+            ),
+            Align2::LEFT_TOP,
+            title,
+            egui::FontId::new(if list { 15. } else { 13. }, desktop::heading_font()),
+            ui.visuals().text_color(),
+        );
+        let mut desc = format!(
+            "{count} {}",
+            if count == 1 { "chapter" } else { "chapters" }
+        );
+        if list {
+            if let Some((read, total)) = stats {
+                desc.push_str(&format!("   ·   {read}/{total} pages"));
+            }
+            text.text(
+                Pos2::new(x, r.top() + 55.),
+                Align2::LEFT_TOP,
+                format!("{}   {}", series::STATUS[book.status.min(5)], book.tags),
+                egui::FontId::proportional(12.),
+                accent,
+            );
+        }
+        text.with_clip_rect(text.clip_rect().intersect(Rect::from_min_max(
+            r.min,
+            Pos2::new(star.left(), r.bottom()),
+        )))
+        .text(
+            Pos2::new(x, y),
+            Align2::LEFT_CENTER,
+            desc,
+            egui::FontId::proportional(12.),
+            ui.visuals().weak_text_color(),
+        );
+        if hit.on_hover_text(title).clicked() {
+            self.desktop.comics.selected = Some(p.to_owned());
+            self.desktop.shelf_query.clear();
+        }
+        for (rect, over) in [(star, fav.hovered()), (dots, menu.hovered())] {
+            if over {
+                paint.rect_filled(rect, 5., accent.gamma_multiply(0.18));
+            }
+        }
+        desktop::glyph(
+            ui,
+            star.center(),
+            Icon::Star,
+            15.,
+            if marked {
+                accent
+            } else {
+                ui.visuals().text_color()
+            },
+        );
+        if fav.clicked() {
+            let lib = &mut self.desktop.comics;
+            if !lib.stars.remove(p) {
+                lib.stars.insert(p.to_owned());
+                if !lib.folders.iter().any(|f| p.starts_with(f)) {
+                    for i in lib.chapters(p) {
+                        lib.files.insert(lib.paths[i].clone());
+                    }
+                }
+            }
+            self.save_library();
+        }
+        for dx in [-5., 0., 5.] {
+            paint.circle_filled(
+                dots.center() + Vec2::new(dx, 0.),
+                1.35,
+                ui.visuals().text_color(),
+            );
+        }
+        egui::Popup::menu(&menu).show(|ui| {
+            self.edit_labels(ui, p);
+            ui.separator();
+            self.hidden_menu(ui, p);
+            if ui
+                .button("Remove from library")
+                .on_hover_text("Keeps files on disk")
+                .clicked()
+            {
+                self.desktop.comics.remove_series(p);
+                self.save_library();
+                ui.close();
+            }
+        });
+    }
+}
+
+#[test]
+fn arrivals_persist_and_skip_unchanged_rescans() {
+    let mut lib = Library::default();
+    for file in ["A/1.cbz", "A/2.cbz"] {
+        lib.index(file.into());
+    }
+    assert!(lib.record_arrivals());
+    assert!(!lib.record_arrivals());
+    let mut restored = Library::default();
+    restored.parse(&lib.serialize());
+    for file in ["A/1.cbz", "A/2.cbz", "A/3.cbz", "B/1.cbz"] {
+        restored.index(file.into());
+    }
+    assert!(restored.record_arrivals());
+    let a = &restored.runtime.data.home.activity;
+    assert_eq!(a[Path::new("A")].new_count, 1);
+    assert_eq!(a[Path::new("B")].new_count, 0);
+    assert!(a[Path::new("B")].added > a[Path::new("A")].added);
+}
+
+#[test]
+fn layout_survives_library_reload() {
+    let mut lib = Library::default();
+    let h = &mut lib.runtime.data.home;
+    h.disabled = [true, false, true, false];
+    h.list_view = true;
+    h.sort = 3;
+    h.size = 178;
+    let mut restored = Library::default();
+    restored.parse(&lib.serialize());
+    let saved = restored.runtime.data.home;
+    assert_eq!(
+        (saved.disabled, saved.list_view, saved.sort, saved.size),
+        ([true, false, true, false], true, 3, 178)
+    );
+}

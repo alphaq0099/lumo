@@ -736,9 +736,14 @@ impl Lumo {
             return;
         }
         self.remember_page();
+        self.leave_layout();
         let jump = self.docs.len();
+        self.desktop.shelf = false;
         self.desktop.reader = self.prefs.auto_reader && newdocs[0].kind == doc::DocKind::Album;
         self.docs.extend(newdocs);
+        if self.desktop.reader {
+            self.load_library();
+        }
         self.goto(jump, 0);
         self.resume_page();
     }
@@ -761,7 +766,11 @@ impl Lumo {
             .filter_map(|f| f.path().to_path_buf().into())
             .collect();
         if !paths.is_empty() {
-            self.open_paths(paths);
+            if self.desktop.shelf {
+                self.import_comics(paths, false);
+            } else {
+                self.open_paths(paths);
+            }
         }
     }
 
@@ -1262,6 +1271,29 @@ impl Lumo {
 
     fn handle_input(&mut self, ctx: &egui::Context) {
         let bound = ctx.input(|i| self.prefs.pressed(i));
+        if self.desktop.shelf && !ctx.egui_wants_keyboard_input() {
+            match bound {
+                Some(Action::LeaveReader) => self.reader_back(),
+                Some(Action::Open) => self.pick_comics(true),
+                Some(Action::Preferences) => self.show_prefs(4),
+                Some(Action::Fullscreen) => self.do_action(ctx, Action::Fullscreen),
+                _ => {}
+            }
+            return;
+        }
+        if self.desktop.reader && !self.dialog.open && !ctx.egui_wants_keyboard_input() {
+            let z = ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Z));
+            if z || (self.desktop.zen
+                && (ctx.input(|i| i.key_pressed(Key::Escape))
+                    || matches!(bound, Some(Action::LeaveReader | Action::Fullscreen))))
+            {
+                self.toggle_zen(ctx);
+                return;
+            }
+            if self.desktop.zen && bound == Some(Action::Preferences) {
+                return;
+            }
+        }
         if bound == Some(Action::Preferences) {
             self.show_prefs(0);
             return;
@@ -1271,9 +1303,19 @@ impl Lumo {
         }
         if self.desktop.reader {
             match bound {
-                Some(Action::LeaveReader) => self.toggle_reader(),
+                Some(Action::LeaveReader) => self.reader_back(),
                 Some(Action::Next) => self.turn(!self.prefs.rtl),
                 Some(Action::Prev) => self.turn(self.prefs.rtl),
+                Some(Action::NextDoc)
+                    if self.doc().is_some_and(|d| d.kind != doc::DocKind::Image) =>
+                {
+                    self.change_chapter(true)
+                }
+                Some(Action::PrevDoc)
+                    if self.doc().is_some_and(|d| d.kind != doc::DocKind::Image) =>
+                {
+                    self.change_chapter(false)
+                }
                 Some(Action::NextDoc) => self.next_doc(),
                 Some(Action::PrevDoc) => self.prev_doc(),
                 Some(Action::Fullscreen) => self.do_action(ctx, Action::Fullscreen),
@@ -1811,56 +1853,105 @@ impl Lumo {
         {
             ui.add_space(2.0);
 
-            if self.desktop.reader {
-                ui.horizontal(|ui| {
-                    if desktop::item(ui, icons::Icon::Back, "Exit reader", 110., false, true)
-                        .clicked()
-                    {
-                        self.toggle_reader();
-                    }
-                    if let Some(d) = self.doc() {
-                        ui.strong(truncate_file_name(&d.label, 25));
-                    }
-                    ui.weak(reader::MODES[self.prefs.read_mode]);
-                    self.menu_reader(ui);
-                });
-                self.reading_bar(ui);
-                return;
-            }
-
-            // ---- row 2: menu bar
-            ui.add_space(1.0);
+            ui.add_space(1.);
+            let reading = self.desktop.reader;
             egui::MenuBar::new()
                 .config(Self::menu_config())
                 .ui(ui, |ui| {
-                    let compact = ui.available_width() < 620.;
+                    let compact = ui.available_width() < 720.;
                     ui.spacing_mut().item_spacing.x = 2.;
                     ui.spacing_mut().button_padding = Vec2::new(if compact { 4. } else { 9. }, 5.);
                     ui.spacing_mut().interact_size.y = 28.;
-                    self.menu_file(ui);
-                    self.menu_edit(ui);
-                    self.menu_view(ui);
-                    self.menu_image(ui);
-                    self.menu_adjustments(ui);
-                    self.menu_reader(ui);
-                    self.menu_tools(ui);
-                    self.menu_about(ui);
+                    let width = ui.available_width();
+                    if reading {
+                        Self::menu_button(ui, "File", |ui| {
+                            if desktop::item(
+                                ui,
+                                icons::Icon::Open,
+                                "Open comic…",
+                                222.,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                ui.close();
+                                self.pick_comics(true);
+                            }
+                            if desktop::item(
+                                ui,
+                                icons::Icon::AddFolder,
+                                "Add folder…",
+                                222.,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                ui.close();
+                                self.add_series();
+                            }
+                            ui.separator();
+                            self.preference_link(ui, 4, "Preferences…");
+                        });
+                        self.menu_reader(ui);
+                        if width > 480. {
+                            self.menu_about(ui);
+                        }
+                    } else {
+                        self.menu_file(ui);
+                        if width > 475. {
+                            self.menu_edit(ui);
+                        }
+                        self.menu_view(ui);
+                        if width > 570. {
+                            self.menu_image(ui);
+                            self.menu_adjustments(ui);
+                        }
+
+                        if width > 570. {
+                            self.menu_tools(ui);
+                            self.menu_about(ui);
+                        } else {
+                            Self::menu_button(ui, "…", |ui| {
+                                if width <= 475. {
+                                    self.menu_edit(ui);
+                                }
+                                self.menu_image(ui);
+                                self.menu_adjustments(ui);
+
+                                self.menu_tools(ui);
+                                self.menu_about(ui);
+                            });
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.available_width() > 90.
-                            && desktop::item(ui, icons::Icon::Book, "Reader", 86., false, true)
-                                .clicked()
-                        {
+                        let mut change = false;
+                        for (mode, icon, label) in [
+                            (true, icons::Icon::Book, "Reader"),
+                            (false, icons::Icon::Image, "Image"),
+                        ] {
+                            if desktop::item(ui, icon, label, 86., mode == reading, true).clicked()
+                                && mode != reading
+                            {
+                                change = true;
+                            }
+                        }
+                        if change {
                             self.toggle_reader();
                         }
                     });
                 });
-
             let (_, line) = ui.allocate_space(Vec2::new(ui.available_width(), 1.));
             ui.painter().hline(
                 ui.clip_rect().x_range(),
                 line.center().y,
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
+            if self.desktop.reader {
+                self.reading_bar(ui);
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(2.0);
@@ -2537,10 +2628,6 @@ impl Lumo {
     }
 
     fn status_body(&mut self, ui: &mut egui::Ui) {
-        if self.desktop.reader {
-            self.progress(ui);
-            return;
-        }
         {
             ui.horizontal(|ui| {
                 let mut detail = String::from("Ready");
@@ -2680,12 +2767,20 @@ impl Lumo {
     // ------------------------------------------------------- image view
 
     fn view_ui(&mut self, ui: &mut egui::Ui) {
+        if self.desktop.shelf {
+            self.comic_home(ui);
+            return;
+        }
         if self.docs.is_empty() {
             self.welcome(ui);
             return;
         }
         if self.desktop.reader && self.pages() > 0 {
+            let bounds = ui.available_rect_before_wrap();
             self.read_pages(ui);
+            if !self.desktop.zen {
+                self.progress(ui, bounds);
+            }
             return;
         }
         let avail = ui.available_rect_before_wrap();
@@ -3553,6 +3648,7 @@ impl Lumo {
         }
         self.exit_saved = true;
         self.remember_page();
+        self.leave_layout();
         if self.prefs.remember_win && !self.fullscreen {
             let vp = ctx.input(|i| i.viewport().clone());
             let rect = vp.inner_rect.or(vp.outer_rect);
@@ -3608,6 +3704,9 @@ impl eframe::App for Lumo {
         if !self.startup_done {
             self.startup_done = true;
             desktop::fonts(ctx);
+            if self.desktop.reader {
+                self.load_library();
+            }
             self.resume_page();
             crate::update::cleanup_backup();
             self.configure_theme(ctx, false);
@@ -3649,9 +3748,16 @@ impl eframe::App for Lumo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Cover subpixel seams between dock frames and the canvas at fractional DPI.
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0., ui.visuals().panel_fill);
+        self.workspace_transition(ui);
+        self.backdrop(ui);
+        if self.desktop.reader && !self.desktop.comics.loaded {
+            self.load_library();
+        }
+        self.library_tick(&ctx);
         self.incoming_files(&ctx);
+        if self.desktop.zen && !self.desktop.reader {
+            self.toggle_zen(&ctx);
+        }
         if !self.dialog.open {
             self.handle_input(&ctx);
         }
@@ -3738,9 +3844,13 @@ impl eframe::App for Lumo {
         if !self.fullscreen {
             self.window_bar(ui);
         }
-        self.topbar(ui);
+        if self.desktop.zen {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        } else {
+            self.topbar(ui);
+        }
         self.desktop.compare &= !self.desktop.reader && !self.fullscreen;
-        if self.prefs.status_visible || self.desktop.reader {
+        if self.prefs.status_visible && !self.desktop.reader {
             self.status(ui);
         }
         if !self.fullscreen {
@@ -3769,7 +3879,9 @@ impl eframe::App for Lumo {
         });
         self.preferences(&ctx);
 
-        if let Some((msg, _)) = self.toast.clone() {
+        if !self.desktop.zen
+            && let Some((msg, _)) = self.toast.clone()
+        {
             Area::new(egui::Id::unique("lumo-toast"))
                 .anchor(Align2::LEFT_BOTTOM, [12.0, -12.0])
                 .show(&ctx, |ui| {

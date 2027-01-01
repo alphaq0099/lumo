@@ -5,40 +5,39 @@
 //! environment variable, next to the executable, `./lib`, or the system
 //! library path. See scripts/get-pdfium.* to download a build.
 
-
 #[cfg(feature = "pdf")]
 mod inner {
     use anyhow::Context as _;
     use pdfium_render::prelude::*;
 
     pub fn pdfium() -> anyhow::Result<Pdfium> {
-        let bindings: Option<std::path::PathBuf> = match std::env::var_os("LUMO_PDFIUM")
-            .map(std::path::PathBuf::from)
-        {
-            Some(p) => Some(p),
-            None => {
-                let exe = std::env::current_exe()?.parent().map(|p| p.to_path_buf());
-                exe.and_then(|dir| {
-                    for name in pdfium_lib_names() {
-                        for sub in ["", "lib"] {
-                            let cand = dir.join(sub).join(&name);
-                            if cand.is_file() {
-                                return Some(cand);
+        let bindings: Option<std::path::PathBuf> =
+            match std::env::var_os("LUMO_PDFIUM").map(std::path::PathBuf::from) {
+                Some(p) => Some(p),
+                None => {
+                    let exe = std::env::current_exe()?.parent().map(|p| p.to_path_buf());
+                    exe.and_then(|dir| {
+                        for name in pdfium_lib_names() {
+                            for sub in ["", "lib"] {
+                                let cand = dir.join(sub).join(&name);
+                                if cand.is_file() {
+                                    return Some(cand);
+                                }
                             }
                         }
-                    }
-                    None
-                })
-            }
-        };
+                        None
+                    })
+                }
+            };
 
         let bound = match bindings {
-            Some(p) => Pdfium::bind_to_library(p)
-                .or_else(|_| Pdfium::bind_to_system_library()),
+            Some(p) => Pdfium::bind_to_library(p).or_else(|_| Pdfium::bind_to_system_library()),
             None => Pdfium::bind_to_system_library(),
         }
-        .context("PDF support needs the pdfium library. Run scripts/get-pdfium.sh (Linux) \
-                  or scripts/get-pdfium.ps1 (Windows), or install it system-wide.")?;
+        .context(
+            "PDF support needs the pdfium library. Run scripts/get-pdfium.sh (Linux) \
+                  or scripts/get-pdfium.ps1 (Windows), or install it system-wide.",
+        )?;
 
         Ok(Pdfium::new(bound))
     }
@@ -55,7 +54,12 @@ mod inner {
     fn pdfium_lib_names() -> Vec<String> {
         vec!["libpdfium.dylib".into()]
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd"
+    )))]
     fn pdfium_lib_names() -> Vec<String> {
         Vec::new()
     }
@@ -66,7 +70,10 @@ mod inner {
         Ok(doc.pages().len())
     }
 
-    pub fn pdf_render_page(path: &std::path::Path, index: i32) -> anyhow::Result<image::DynamicImage> {
+    pub fn pdf_render_page(
+        path: &std::path::Path,
+        index: i32,
+    ) -> anyhow::Result<image::DynamicImage> {
         let pdfium = pdfium()?;
         let doc = pdfium.load_pdf_from_file(path, None)?;
         let page = doc.pages().get(index)?;
@@ -80,10 +87,14 @@ pub use inner::{pdf_page_count, pdf_render_page};
 
 #[cfg(not(feature = "pdf"))]
 pub fn pdf_page_count(_path: &std::path::Path) -> anyhow::Result<i32> {
-    Err(anyhow::anyhow!("This build has no PDF support (feature `pdf`)."))
+    Err(anyhow::anyhow!(
+        "This build has no PDF support (feature `pdf`)."
+    ))
 }
 
 #[cfg(not(feature = "pdf"))]
 pub fn pdf_render_page(_path: &std::path::Path, _index: i32) -> anyhow::Result<DynamicImage> {
-    Err(anyhow::anyhow!("This build has no PDF support (feature `pdf`)."))
+    Err(anyhow::anyhow!(
+        "This build has no PDF support (feature `pdf`)."
+    ))
 }

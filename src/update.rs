@@ -22,11 +22,7 @@ pub fn asset_name() -> &'static str {
 
 /// The member inside that zip holding the new binary.
 fn exe_member() -> &'static str {
-    if cfg!(windows) {
-        "lumo.exe"
-    } else {
-        "lumo"
-    }
+    if cfg!(windows) { "lumo.exe" } else { "lumo" }
 }
 
 /// Messages from the update worker thread.
@@ -35,9 +31,16 @@ pub enum Msg {
     Latest,
     /// A newer release exists; `url`/`size` refer to this platform's asset
     /// (`url` empty when there is no asset for this platform).
-    Available { version: String, url: String, size: u64 },
+    Available {
+        version: String,
+        url: String,
+        size: u64,
+    },
     /// Download progress.
-    Downloading { done: u64, total: u64 },
+    Downloading {
+        done: u64,
+        total: u64,
+    },
     /// New binary is in place; restart `exe` to run it. The path is captured
     /// BEFORE the rename-swap: after it, current_exe() would follow the
     /// rename to the `.old` file (Linux /proc/self/exe does exactly that).
@@ -186,8 +189,7 @@ pub fn swap_exe(new_bytes: &[u8]) -> anyhow::Result<std::path::PathBuf> {
     let parent = exe.parent().context("exe has no directory")?;
     let backup = parent.join(format!("{fname}.old"));
     let _ = std::fs::remove_file(&backup);
-    std::fs::rename(&exe, &backup)
-        .with_context(|| format!("could not move {}", exe.display()))?;
+    std::fs::rename(&exe, &backup).with_context(|| format!("could not move {}", exe.display()))?;
     std::fs::write(&exe, new_bytes)
         .with_context(|| format!("could not write {}", exe.display()))?;
     // fs::write creates 0644 — restore the executable bit (Unix only; a
@@ -213,7 +215,9 @@ pub fn cleanup_backup() {
 pub fn open_releases_page() {
     let url = format!("https://github.com/{REPO}/releases/latest");
     let r = if cfg!(windows) {
-        std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn()
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
     } else {
         std::process::Command::new("xdg-open").arg(&url).spawn()
     };
@@ -232,7 +236,11 @@ pub fn spawn_check(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>) {
                 if is_newer(&tag) {
                     let (url, size) = asset.unwrap_or_default();
                     send(
-                        Msg::Available { version: tag, url, size },
+                        Msg::Available {
+                            version: tag,
+                            url,
+                            size,
+                        },
                         &ctx,
                     );
                 } else {
@@ -245,7 +253,12 @@ pub fn spawn_check(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>) {
 }
 
 /// Download + extract + swap on a worker thread; progress arrives as `Msg`s.
-pub fn spawn_download(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>, url: String, size: u64) {
+pub fn spawn_download(
+    ctx: egui::Context,
+    tx: std::sync::mpsc::Sender<Msg>,
+    url: String,
+    size: u64,
+) {
     let member = exe_member().to_string();
     std::thread::spawn(move || {
         // Capture the launch path up front: swap_exe renames this file, and
@@ -256,7 +269,10 @@ pub fn spawn_download(ctx: egui::Context, tx: std::sync::mpsc::Sender<Msg>, url:
             ctx.request_repaint();
         };
         let progress = |done: u64, total: u64| {
-            let _ = tx.send(Msg::Downloading { done, total: if total == 0 { size } else { total } });
+            let _ = tx.send(Msg::Downloading {
+                done,
+                total: if total == 0 { size } else { total },
+            });
         };
         match download(&url, progress) {
             Ok(zip_bytes) => {
@@ -306,7 +322,10 @@ mod tests {
 
     #[test]
     fn json_scrape() {
-        assert_eq!(json_string_value(SAMPLE, "\"tag_name\"").as_deref(), Some("v0.3.1"));
+        assert_eq!(
+            json_string_value(SAMPLE, "\"tag_name\"").as_deref(),
+            Some("v0.3.1")
+        );
         let (url, size) = find_asset(SAMPLE, "lumo-windows-x64.zip").unwrap();
         assert_eq!(url, "https://x/lumo-windows-x64.zip");
         assert_eq!(size, 15627619);
@@ -352,9 +371,14 @@ mod tests {
 
         // Download the real zip and extract the exe member (big download).
         if let Some((url, _)) = asset {
-            let zip = download(&url, |done, total| println!("{done}/{total}")).expect("download failed");
+            let zip =
+                download(&url, |done, total| println!("{done}/{total}")).expect("download failed");
             let bin = extract_member(&zip, exe_member()).expect("extract failed");
-            assert!(bin.len() > 5_000_000, "extracted exe too small: {}", bin.len());
+            assert!(
+                bin.len() > 5_000_000,
+                "extracted exe too small: {}",
+                bin.len()
+            );
         }
     }
 

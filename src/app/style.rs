@@ -65,6 +65,10 @@ pub(super) fn theme(ctx: &egui::Context, p: &preferences::Settings) {
                 (
                     0x182236, 0x1c2840, 0x263551, 0x314563, 0x354864, 0xe3edff, 0xa5b8d6, 0x121b2c,
                 )
+            } else if p.theme == 5 {
+                (
+                    0x142132, 0x202e42, 0x35475e, 0x425c76, 0x50637c, 0xf2f8ff, 0xc3d4e6, 0x111b2a,
+                )
             } else if p.theme == 4 {
                 (
                     0x101113, 0x151619, 0x222327, 0x313237, 0x33353a, 0xf0f1f4, 0xb1b5bf, 0x08090b,
@@ -76,7 +80,11 @@ pub(super) fn theme(ctx: &egui::Context, p: &preferences::Settings) {
             };
             let c = Lumo::bg_color;
             let accent = c(if dark { p.accent_color } else { p.light_accent });
-            v.panel_fill = c(panel);
+            v.panel_fill = if dark && p.theme == 5 {
+                c(panel).gamma_multiply(0.77)
+            } else {
+                c(panel)
+            };
             v.window_fill = c(window);
             v.extreme_bg_color = c(base);
             v.hyperlink_color = accent;
@@ -116,8 +124,10 @@ pub(super) fn theme(ctx: &egui::Context, p: &preferences::Settings) {
                 &mut v.widgets.active,
                 &mut v.widgets.open,
             ] {
-                state.bg_fill = c(hover);
-                state.weak_bg_fill = c(hover);
+                let tint = c(hover).lerp_to_gamma(accent, if dark { 0.32 } else { 0.21 });
+                state.bg_fill = tint;
+                state.weak_bg_fill = tint;
+                state.bg_stroke.color = c(border).lerp_to_gamma(accent, 0.65);
             }
             v.widgets.active.bg_stroke.color = accent;
         });

@@ -23,10 +23,7 @@ use doc::Document;
 use std::path::PathBuf;
 
 fn main() -> Result<(), eframe::Error> {
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.is_empty())
-        .collect();
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.is_empty()).collect();
 
     let paths: Vec<PathBuf> = args
         .into_iter()
@@ -57,9 +54,7 @@ fn main() -> Result<(), eframe::Error> {
         viewport = viewport.with_icon(icon);
     }
     viewport = match remembered {
-        Some((pos, size)) => viewport
-            .with_position(pos)
-            .with_inner_size(size),
+        Some((pos, size)) => viewport.with_position(pos).with_inner_size(size),
         None => viewport.with_inner_size([1100.0, 760.0]),
     };
 
@@ -69,9 +64,5 @@ fn main() -> Result<(), eframe::Error> {
         ..Default::default()
     };
 
-    eframe::run_native(
-        "lumo",
-        options,
-        Box::new(move |_cc| Ok(Box::new(app))),
-    )
+    eframe::run_native("lumo", options, Box::new(move |_cc| Ok(Box::new(app))))
 }

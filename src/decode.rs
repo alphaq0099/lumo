@@ -57,14 +57,16 @@ pub fn spawn() -> (mpsc::Sender<Request>, mpsc::Receiver<Reply>) {
     (tx, data_rx)
 }
 
-fn decode_page(zips: &mut crate::archive::ZipPool, source: &PageSource) -> anyhow::Result<DecodedImage> {
+fn decode_page(
+    zips: &mut crate::archive::ZipPool,
+    source: &PageSource,
+) -> anyhow::Result<DecodedImage> {
     let bytes: Vec<u8> = match source {
         PageSource::File(path) => std::fs::read(path)?,
         PageSource::ZipMember { path, name } => zips.read_member(path, name)?,
         PageSource::RarMember { path, name } => crate::archive::read_rar_member(path, name)?,
         PageSource::PdfPage { path, index } => {
-            return crate::pdf::pdf_render_page(path, *index)
-                .map(|image| DecodedImage { image });
+            return crate::pdf::pdf_render_page(path, *index).map(|image| DecodedImage { image });
         }
     };
     decode_bytes(&bytes, &guess_format_for(source)).map(|image| DecodedImage { image })
@@ -117,9 +119,7 @@ pub fn decode_bytes(bytes: &[u8], forced: &Option<ImageFormat>) -> anyhow::Resul
         return decode_jxl(bytes);
     }
     if is_heif(bytes) {
-        anyhow::bail!(
-            "HEIC/HEIF needs a system libheif; this build doesn't include it."
-        );
+        anyhow::bail!("HEIC/HEIF needs a system libheif; this build doesn't include it.");
     }
 
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -197,7 +197,9 @@ fn decode_svg(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
 
 #[cfg(not(feature = "svg"))]
 fn decode_svg(_bytes: &[u8]) -> anyhow::Result<DynamicImage> {
-    Err(anyhow::anyhow!("This build has no SVG support (feature `svg`)."))
+    Err(anyhow::anyhow!(
+        "This build has no SVG support (feature `svg`)."
+    ))
 }
 
 #[cfg(feature = "jxl")]
@@ -235,5 +237,7 @@ fn to8(f: f32) -> u8 {
 
 #[cfg(not(feature = "jxl"))]
 fn decode_jxl(_bytes: &[u8]) -> anyhow::Result<DynamicImage> {
-    Err(anyhow::anyhow!("This build has no JPEG XL support (feature `jxl`)."))
+    Err(anyhow::anyhow!(
+        "This build has no JPEG XL support (feature `jxl`)."
+    ))
 }
