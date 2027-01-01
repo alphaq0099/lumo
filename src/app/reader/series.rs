@@ -221,7 +221,7 @@ fn title_word_suggestions(titles: &[String], query: &str) -> Vec<String> {
 #[serde(default)]
 pub(super) struct State {
     pub(super) home: super::home::Home,
-    series: BTreeMap<PathBuf, Book>,
+    pub(super) series: BTreeMap<PathBuf, Book>,
     chapters: BTreeMap<PathBuf, Mark>,
     pub(super) collections: BTreeSet<String>,
     pub(super) history: Vec<PathBuf>,
@@ -453,11 +453,42 @@ fn missing(nums: &BTreeSet<u32>) -> Vec<String> {
         .collect()
 }
 impl Library {
-    pub(super) fn repair_progress(&mut self) {
+    pub(super) fn repair_progress(&mut self) -> bool {
+        let mut changed = false;
         for m in self.runtime.data.chapters.values_mut() {
-            if m.count > 0 && m.page == m.count - 1 {
+            if m.count > 0 && m.page == m.count - 1 && !m.read {
                 m.read = true;
+                changed = true;
             }
+        }
+        let folders: Vec<_> = self.groups.keys().cloned().collect();
+        for folder in folders {
+            changed |= self.sync_series_status(&folder);
+        }
+        changed
+    }
+    pub(super) fn sync_series_status(&mut self, folder: &Path) -> bool {
+        let Some(ids) = self.groups.get(folder) else {
+            return false;
+        };
+        if ids.is_empty() {
+            return false;
+        }
+        let all_read = ids.iter().all(|&i| self.mark(i).read);
+        let book = self
+            .runtime
+            .data
+            .series
+            .entry(folder.to_owned())
+            .or_default();
+        if all_read && matches!(book.status, 0 | 1 | 4) {
+            book.status = 2;
+            true
+        } else if !all_read && book.status == 2 {
+            book.status = 1;
+            true
+        } else {
+            false
         }
     }
     fn suggested(&self, ids: &[usize], last: Option<&PathBuf>) -> usize {
@@ -688,6 +719,7 @@ impl Lumo {
                         lib.index(p);
                     }
                     changed = lib.record_arrivals();
+                    changed |= lib.repair_progress();
                 }
                 Err(mpsc::TryRecvError::Disconnected) => lib.runtime.scanner = None,
                 _ => {}
@@ -751,7 +783,7 @@ impl Lumo {
         if !lib.folders.iter().any(|p| folder.starts_with(p)) {
             lib.files.insert(path.clone());
         }
-        let book = lib.runtime.data.series.entry(folder).or_default();
+        let book = lib.runtime.data.series.entry(folder.clone()).or_default();
         book.layout = Some(layout);
         if book.status == 0 || book.status == 4 {
             book.status = 1;
@@ -771,7 +803,8 @@ impl Lumo {
                 .read = true;
         }
         if self.prefs.resume && count > 0 {
-            book.last = Some(path.clone());
+            let b = lib.runtime.data.series.entry(folder.clone()).or_default();
+            b.last = Some(path.clone());
             lib.runtime.data.last = Some(path.clone());
             let m = lib.runtime.data.chapters.entry(path).or_default();
             m.page = page;
@@ -786,6 +819,7 @@ impl Lumo {
             };
             m.pan = [self.desktop.page_pan.x, self.desktop.page_pan.y];
         }
+        lib.sync_series_status(&folder);
         self.save_library();
     }
     pub(in crate::app) fn leave_layout(&mut self) {
@@ -971,9 +1005,8 @@ impl Lumo {
                             egui::Label::new(RichText::new(chapter).weak().size(12.)).truncate(),
                         );
                     });
-                    let response = ui
-                        .interact(row.response.rect, ui.scope_id().with(i), Sense::click())
-                        .on_hover_text(path.display().to_string());
+                    let response =
+                        ui.interact(row.response.rect, ui.scope_id().with(i), Sense::click());
                     if response.hovered() {
                         ui.painter().rect_filled(
                             response.rect,
@@ -1024,6 +1057,11 @@ impl Lumo {
         let mut closed = false;
         let modal = egui::Modal::new(egui::Id::unique(id))
             .backdrop_color(Color32::from_black_alpha(58))
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .inner_margin(egui::Margin::symmetric(22, 18))
+                    .corner_radius(12.),
+            )
             .show(ctx, |outer| {
                 ui_modal_inner(
                     outer,
@@ -1061,7 +1099,7 @@ impl Lumo {
                         .or_default();
                     let accent = desktop::accent(ui);
                     desktop::card(ui, |ui| {
-                        ui.set_width((w - 10.).max(1.));
+                        ui.set_width((w - 12.).max(1.));
                         ui.label(
                             RichText::new("Type")
                                 .family(desktop::heading_font())
@@ -1106,7 +1144,7 @@ impl Lumo {
                     });
                     ui.add_space(4.);
                     desktop::card(ui, |ui| {
-                        ui.set_width((w - 10.).max(1.));
+                        ui.set_width((w - 12.).max(1.));
                         ui.label(
                             RichText::new("Content rating")
                                 .family(desktop::heading_font())
@@ -1148,7 +1186,7 @@ impl Lumo {
                     });
                     ui.add_space(4.);
                     desktop::card(ui, |ui| {
-                        ui.set_width((w - 10.).max(1.));
+                        ui.set_width((w - 12.).max(1.));
                         ui.label(
                             RichText::new("Tags")
                                 .family(desktop::heading_font())
@@ -1269,7 +1307,7 @@ impl Lumo {
                     });
                     ui.add_space(4.);
                     desktop::card(ui, |ui| {
-                        ui.set_width((w - 10.).max(1.));
+                        ui.set_width((w - 12.).max(1.));
                         ui.label(
                             RichText::new("New collection")
                                 .family(desktop::heading_font())
@@ -1331,7 +1369,7 @@ impl Lumo {
                 |_| {},
                 |ui, w| {
                     desktop::card(ui, |ui| {
-                        ui.set_width((w - 10.).max(1.));
+                        ui.set_width((w - 12.).max(1.));
                         ui.label(
                             RichText::new("Collection name")
                                 .family(desktop::heading_font())
@@ -1478,15 +1516,16 @@ impl Lumo {
                     let left_w = if split { (modal_w * 0.63).round() } else { modal_w };
                     let right_w = if split { modal_w - left_w - 1. } else { modal_w };
                     outer.horizontal_top(|ui| {
-                        ui.set_width(modal_w);
-                        ui.set_height(pane_h);
+                        ui.set_min_size(Vec2::new(modal_w, pane_h));
+                        ui.set_max_size(Vec2::new(modal_w, pane_h));
                         // Left pane: Search + Status pills + 3-column poster grid
                         egui::Frame::NONE
                             .inner_margin(egui::Margin::same(16))
                             .show(ui, |ui| {
                                 let lw = (left_w - 32.).max(120.);
-                                ui.set_width(lw);
-                                ui.set_height(pane_h - 32.);
+                                let lh = (pane_h - 32.).max(160.);
+                                ui.set_min_size(Vec2::new(lw, lh));
+                                ui.set_max_size(Vec2::new(lw, lh));
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 10.;
                                     // Search box with icon
@@ -1558,7 +1597,8 @@ impl Lumo {
                                         }
                                     });
                                     ui.add_space(2.);
-                                    // 3-column poster grid
+                                    // 3-column poster grid (locked height so empty vs populated never jitters)
+                                    let grid_h = ui.available_height().max(120.);
                                     ui.spacing_mut().scroll.floating = true;
                                     ui.spacing_mut().scroll.floating_allocated_width = 0.;
                                     ui.spacing_mut().scroll.floating_width = 5.;
@@ -1566,11 +1606,13 @@ impl Lumo {
                                     ui.spacing_mut().scroll.dormant_background_opacity = 0.;
                                     egui::ScrollArea::vertical()
                                         .id_salt("curate-poster-grid")
-                                        .max_height((pane_h - 134.).max(120.))
+                                        .max_height(grid_h)
+                                        .min_scrolled_height(grid_h)
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
+                                            ui.set_min_width(lw);
                                             if filtered.is_empty() {
-                                                ui.add_space(24.);
+                                                ui.add_space((grid_h * 0.34).max(24.));
                                                 ui.vertical_centered(|ui| {
                                                     ui.weak(if series_list.is_empty() {
                                                         "No series in your library yet."
@@ -1777,8 +1819,9 @@ impl Lumo {
                                 .inner_margin(egui::Margin::same(16))
                                 .show(ui, |ui| {
                                     let rw = (right_w - 32.).max(140.);
-                                    ui.set_width(rw);
-                                    ui.set_height(pane_h - 32.);
+                                    let rh = (pane_h - 32.).max(160.);
+                                    ui.set_min_size(Vec2::new(rw, rh));
+                                    ui.set_max_size(Vec2::new(rw, rh));
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 10.;
                                         ui.horizontal(|ui| {
@@ -3596,9 +3639,7 @@ impl Lumo {
                             }
                             let mut click = rect;
                             click.max.x -= 40.;
-                            let res = ui
-                                .interact(click, ui.scope_id().with(i), Sense::click())
-                                .on_hover_text(path.display().to_string());
+                            let res = ui.interact(click, ui.scope_id().with(i), Sense::click());
                             let wide = rect.width() > 520.;
                             let accent = desktop::accent(ui);
                             let fill = ui.visuals().panel_fill.lerp_to_gamma(
@@ -3880,6 +3921,34 @@ impl Lumo {
                                         ui.add_space(2.);
                                         if popup_action_row(
                                             ui,
+                                            Some(Icon::Open),
+                                            "Send to Image",
+                                            w,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            let j = self
+                                                .docs
+                                                .iter()
+                                                .position(|d| d.path == path)
+                                                .unwrap_or_else(|| {
+                                                    self.docs.push(doc::expand(&path));
+                                                    self.docs.len() - 1
+                                                });
+                                            self.desktop.reader_only.remove(&path);
+                                            self.desktop.sent_to_image.insert(path.clone());
+                                            self.remember_page();
+                                            self.leave_layout();
+                                            self.desktop.reader = false;
+                                            self.desktop.shelf = false;
+                                            self.desktop.viewer_position = Some((j, 0));
+                                            self.goto(j, 0);
+                                            self.reset_view();
+                                            ui.close();
+                                        }
+                                        if popup_action_row(
+                                            ui,
                                             Some(Icon::Image),
                                             "Use first page as cover",
                                             w,
@@ -3911,6 +3980,7 @@ impl Lumo {
                                             ui.close();
                                         }
                                         if changed {
+                                            self.desktop.comics.sync_series_status(&folder);
                                             self.save_library();
                                             ui.close();
                                         }
@@ -4200,6 +4270,82 @@ fn advanced_filter_include_exclude_and_chapter_range() {
     f.clear();
     assert_eq!(f.active_count(), 0);
     assert!(f.matches(&book, 5));
+}
+
+#[test]
+fn series_status_auto_completes_and_reopens_on_new_chapter() {
+    let mut lib = Library::default();
+    lib.index("Manga/Test/01.cbz".into());
+    lib.index("Manga/Test/02.cbz".into());
+    let folder = PathBuf::from("Manga/Test");
+    lib.record_arrivals();
+
+    // Start as Reading
+    lib.runtime
+        .data
+        .series
+        .entry(folder.clone())
+        .or_default()
+        .status = 1;
+    lib.runtime.data.chapters.insert(
+        PathBuf::from("Manga/Test/01.cbz"),
+        Mark {
+            page: 9,
+            count: 10,
+            read: true,
+            ..Mark::default()
+        },
+    );
+    lib.sync_series_status(&folder);
+    assert_eq!(lib.book(&folder).status, 1);
+
+    // Completing the last chapter moves Reading -> Completed
+    lib.runtime.data.chapters.insert(
+        PathBuf::from("Manga/Test/02.cbz"),
+        Mark {
+            page: 14,
+            count: 15,
+            read: false,
+            ..Mark::default()
+        },
+    );
+    lib.repair_progress();
+    assert_eq!(lib.book(&folder).status, 2);
+
+    // Marking a chapter unread moves Completed -> Reading
+    lib.runtime
+        .data
+        .chapters
+        .get_mut(Path::new("Manga/Test/02.cbz"))
+        .unwrap()
+        .read = false;
+    lib.sync_series_status(&folder);
+    assert_eq!(lib.book(&folder).status, 1);
+
+    // Re-complete, then discover a new chapter -> moves Completed -> Reading
+    lib.runtime
+        .data
+        .chapters
+        .get_mut(Path::new("Manga/Test/02.cbz"))
+        .unwrap()
+        .read = true;
+    lib.sync_series_status(&folder);
+    assert_eq!(lib.book(&folder).status, 2);
+    lib.index("Manga/Test/03.cbz".into());
+    assert!(lib.record_arrivals());
+    assert_eq!(lib.book(&folder).status, 1);
+
+    // Manual On hold (3) is preserved even if all chapters are read
+    lib.runtime.data.chapters.insert(
+        PathBuf::from("Manga/Test/03.cbz"),
+        Mark {
+            read: true,
+            ..Mark::default()
+        },
+    );
+    lib.runtime.data.series.get_mut(&folder).unwrap().status = 3;
+    lib.sync_series_status(&folder);
+    assert_eq!(lib.book(&folder).status, 3);
 }
 
 #[test]

@@ -46,6 +46,11 @@ impl Library {
             } else {
                 a.new_count += delta;
                 a.updated = batch;
+                if let Some(book) = self.runtime.data.series.get_mut(folder)
+                    && book.status == 2
+                {
+                    book.status = 1;
+                }
             }
         }
         if changed {

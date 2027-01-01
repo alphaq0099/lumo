@@ -97,6 +97,52 @@ pub(super) fn draw_search_icon(painter: &egui::Painter, center: Pos2, color: Col
     painter.line_segment([c + Vec2::new(3.1, 3.1), c + Vec2::new(6.2, 6.2)], stroke);
 }
 
+pub(super) fn pill_segment(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    width: f32,
+    height: f32,
+    active: bool,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let v = ui.style().interact_selectable(&resp, active);
+    if active || resp.hovered() {
+        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
+    }
+    let fg = if active {
+        desktop::accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    let font = egui::FontId::proportional(13.);
+    if let Some(ic) = icon {
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), fg)
+            .size()
+            .x;
+        let total_w = 14. + 6. + text_w;
+        let start_x = r.center().x - total_w * 0.5;
+        desktop::glyph(ui, Pos2::new(start_x + 7., r.center().y), ic, 14., fg);
+        ui.painter().text(
+            Pos2::new(start_x + 20., r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    } else {
+        ui.painter()
+            .text(r.center(), Align2::CENTER_CENTER, label, font, fg);
+    }
+    resp
+}
+
+pub(super) fn is_hidden_chapter(lib: &Library, path: &Path) -> bool {
+    series_folder(path).is_some_and(|f| lib.is_hidden(f))
+}
+
 pub(super) fn draw_bookmark_icon(
     painter: &egui::Painter,
     center: Pos2,
@@ -605,6 +651,9 @@ impl Lumo {
             .iter()
             .position(|d| d.path == *path)
             .unwrap_or_else(|| {
+                if !self.desktop.sent_to_image.contains(path) {
+                    self.desktop.reader_only.insert(path.clone());
+                }
                 self.docs.push(doc::expand(path));
                 self.docs.len() - 1
             });
@@ -658,6 +707,7 @@ impl Lumo {
         }
         if first.is_some() && lib.runtime.scanner.is_none() {
             lib.record_arrivals();
+            lib.repair_progress();
         }
         lib.selected = None;
         lib.list.clear();
@@ -802,40 +852,65 @@ impl Lumo {
                 ui.weak("No collections yet");
             } else {
                 let mut remove_col = None;
-                for name in lists {
-                    let count = self.desktop.comics.collection_count(&name);
-                    let active =
-                        self.desktop.comics.list == name && self.desktop.comics.selected.is_none();
-                    let row =
-                        desktop::item(ui, Icon::Book, &name, ui.available_width(), active, false);
-                    ui.painter().text(
-                        row.rect.right_center() - Vec2::new(9., 0.),
-                        Align2::RIGHT_CENTER,
-                        count,
-                        egui::FontId::proportional(12.),
-                        ui.visuals().weak_text_color(),
-                    );
-                    if row.clicked() {
-                        self.desktop.comics.tag.clear();
-                        self.desktop.comics.type_filter = None;
-                        self.desktop.comics.rating_filter = None;
-                        self.desktop.comics.list = name.clone();
-                        self.desktop.shelf_status = 0;
-                        self.desktop.starred_only = false;
-                        self.desktop.comics.selected = None;
-                        self.desktop.shelf_query.clear();
-                    }
-                    row.context_menu(|ui| {
-                        popup_frame(ui, 168., |ui, w| {
-                            if popup_action_row(ui, Some(Icon::Close), "Delete collection", w, true)
-                                .clicked()
-                            {
-                                remove_col = Some(name.clone());
-                                ui.close();
+                ui.spacing_mut().scroll.floating = true;
+                ui.spacing_mut().scroll.floating_allocated_width = 0.;
+                ui.spacing_mut().scroll.bar_outer_margin = 2.;
+                ui.spacing_mut().scroll.bar_width = 5.;
+                ui.spacing_mut().scroll.floating_width = 5.;
+                ui.spacing_mut().scroll.dormant_background_opacity = 0.;
+                ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+                egui::ScrollArea::vertical()
+                    .id_salt("collections-list")
+                    .max_height(148.)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for name in lists {
+                            let count = self.desktop.comics.collection_count(&name);
+                            let active = self.desktop.comics.list == name
+                                && self.desktop.comics.selected.is_none();
+                            let row = desktop::item(
+                                ui,
+                                Icon::Book,
+                                &name,
+                                ui.available_width(),
+                                active,
+                                false,
+                            );
+                            ui.painter().text(
+                                row.rect.right_center() - Vec2::new(9., 0.),
+                                Align2::RIGHT_CENTER,
+                                count,
+                                egui::FontId::proportional(12.),
+                                ui.visuals().weak_text_color(),
+                            );
+                            if row.clicked() {
+                                self.desktop.comics.tag.clear();
+                                self.desktop.comics.type_filter = None;
+                                self.desktop.comics.rating_filter = None;
+                                self.desktop.comics.list = name.clone();
+                                self.desktop.shelf_status = 0;
+                                self.desktop.starred_only = false;
+                                self.desktop.comics.selected = None;
+                                self.desktop.shelf_query.clear();
                             }
-                        });
+                            row.context_menu(|ui| {
+                                popup_frame(ui, 168., |ui, w| {
+                                    if popup_action_row(
+                                        ui,
+                                        Some(Icon::Close),
+                                        "Delete collection",
+                                        w,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        remove_col = Some(name.clone());
+                                        ui.close();
+                                    }
+                                });
+                            });
+                        }
                     });
-                }
                 if let Some(name) = remove_col {
                     self.desktop.comics.delete_collection(&name);
                     self.save_library();
@@ -1034,7 +1109,6 @@ impl Lumo {
                             egui::Button::selectable(active, self.desktop.comics.chapter_label(i))
                                 .truncate(),
                         )
-                        .on_hover_text(p.display().to_string())
                         .clicked()
                         && !active
                     {
@@ -1088,6 +1162,13 @@ impl Lumo {
             reader_toggle(ui, &mut self.prefs.resume, "Resume last page");
             if self.prefs.read_mode == 0 {
                 reader_toggle(ui, &mut self.prefs.smooth_scroll, "Smooth scrolling");
+            }
+            if !self.desktop.shelf {
+                let mut zen = self.desktop.zen;
+                reader_toggle(ui, &mut zen, "Zen mode (Z)");
+                if zen != self.desktop.zen {
+                    self.toggle_zen(ui.ctx());
+                }
             }
         });
         reader_section(ui, "Theme & appearance", |ui| {

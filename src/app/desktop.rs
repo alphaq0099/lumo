@@ -29,6 +29,8 @@ pub(super) struct Desktop {
     pub(super) starred_only: bool,
     pub(super) comics: reader::Library,
     pub(super) viewer_position: Option<PageKey>,
+    pub(super) reader_only: std::collections::HashSet<std::path::PathBuf>,
+    pub(super) sent_to_image: std::collections::HashSet<std::path::PathBuf>,
     glass: Option<((Option<PageKey>, u32), Tex)>,
     pub(super) zen: bool,
     pub(super) was_fullscreen: bool,
@@ -476,17 +478,31 @@ impl Lumo {
             ui.ctx().request_repaint();
         }
     }
+    pub(super) fn is_reader_only(&self, path: &Path) -> bool {
+        self.desktop.reader_only.contains(path)
+            || (!self.desktop.sent_to_image.contains(path)
+                && reader::is_hidden_chapter(&self.desktop.comics, path))
+    }
+    pub(super) fn current_is_reader_only(&self) -> bool {
+        self.doc().is_some_and(|d| self.is_reader_only(&d.path))
+    }
     fn swap_workspace(&mut self) {
         self.remember_page();
         self.leave_layout();
         if self.desktop.reader {
             self.desktop.reader = false;
             self.desktop.shelf = false;
-            if let Some((d, p)) = self.desktop.viewer_position.take() {
+            if let Some((d, p)) = self.desktop.viewer_position.take()
+                && d < self.docs.len()
+                && !self.is_reader_only(&self.docs[d].path)
+            {
                 self.goto(d, p);
             }
         } else {
-            self.desktop.viewer_position = self.doc().map(|_| self.key());
+            self.desktop.viewer_position = self
+                .doc()
+                .filter(|d| !self.is_reader_only(&d.path))
+                .map(|_| self.key());
             self.desktop.reader = true;
             self.desktop.shelf = true;
             self.load_library();
@@ -733,31 +749,33 @@ impl Lumo {
                         } else {
                             &mut self.desktop.history
                         };
-                        ui.spacing_mut().item_spacing.x =
-                            if ui.available_width() > 165. { 17. } else { 9. };
                         ui.add_space(GUTTER);
-                        for (history, name) in [(false, "Library"), (true, "History")] {
-                            let tab = ui.add(
-                                egui::Button::new(RichText::new(name).size(14.).color(
-                                    if *tab_state == history {
-                                        ui.visuals().strong_text_color()
-                                    } else {
-                                        ui.visuals().weak_text_color()
-                                    },
-                                ))
-                                .frame(false),
-                            );
-                            if tab.clicked() {
-                                *tab_state = history;
-                            }
-                            if *tab_state == history {
-                                ui.painter().hline(
-                                    tab.rect.x_range(),
-                                    tab.rect.bottom() + 4.,
-                                    Stroke::new(2., accent(ui)),
-                                );
-                            }
-                        }
+                        egui::Frame::NONE
+                            .fill(ui.visuals().faint_bg_color)
+                            .stroke(ui.visuals().window_stroke)
+                            .corner_radius(7.)
+                            .inner_margin(egui::Margin::same(3))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.;
+                                let compact = ui.available_width() < 150.;
+                                for (history, name, w) in [
+                                    (false, "Library", if compact { 56. } else { 66. }),
+                                    (true, "History", if compact { 56. } else { 66. }),
+                                ] {
+                                    if reader::pill_segment(
+                                        ui,
+                                        None,
+                                        name,
+                                        w,
+                                        22.,
+                                        *tab_state == history,
+                                    )
+                                    .clicked()
+                                    {
+                                        *tab_state = history;
+                                    }
+                                }
+                            });
                     }
                     if close(ui) {
                         if reading {
@@ -780,13 +798,23 @@ impl Lumo {
                     }
                     return;
                 }
+                let image_docs: Vec<usize> = (0..self.docs.len())
+                    .filter(|&i| !self.is_reader_only(&self.docs[i].path))
+                    .collect();
+                let recent_docs: Vec<PageKey> = self
+                    .desktop
+                    .recent
+                    .iter()
+                    .copied()
+                    .filter(|k| k.0 < self.docs.len() && !self.is_reader_only(&self.docs[k.0].path))
+                    .collect();
                 if !self.desktop.history {
                     ScrollArea::vertical()
                         .id_salt("places")
-                        .max_height(if self.docs.is_empty() {
+                        .max_height(if image_docs.is_empty() {
                             ui.available_height()
                         } else {
-                            (ui.available_height() - (self.docs.len().min(4) as f32 * 30. + 45.))
+                            (ui.available_height() - (image_docs.len().min(4) as f32 * 30. + 45.))
                                 .max(96.)
                         })
                         .show(ui, |ui| {
@@ -818,29 +846,33 @@ impl Lumo {
                                     });
                                 }
                                 for key in self.desktop.favorites.clone() {
-                                    self.doc_link(ui, key);
+                                    if key.0 < self.docs.len()
+                                        && !self.is_reader_only(&self.docs[key.0].path)
+                                    {
+                                        self.doc_link(ui, key);
+                                    }
                                 }
                             });
                         });
-                    if !self.docs.is_empty() {
+                    if !image_docs.is_empty() {
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.add_space(GUTTER);
                             ui.strong("Images");
-                            ui.weak(format!("({})", self.docs.len()));
+                            ui.weak(format!("({})", image_docs.len()));
                         });
                     }
                 }
                 let count = if self.desktop.history {
-                    if self.desktop.recent.is_empty() {
+                    if recent_docs.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_space(GUTTER);
                             ui.weak("No recently viewed images");
                         });
                     }
-                    self.desktop.recent.len()
+                    recent_docs.len()
                 } else {
-                    self.docs.len()
+                    image_docs.len()
                 };
                 // A changing scrollbar must not feed its animated width back into
                 // the resizable panel. Each tab also keeps its own scroll offset.
@@ -857,9 +889,9 @@ impl Lumo {
                         .show_rows(&mut list, 27., count, |ui, range| {
                             for j in range {
                                 let key = if self.desktop.history {
-                                    self.desktop.recent[j]
+                                    recent_docs[j]
                                 } else {
-                                    (j, 0)
+                                    (image_docs[j], 0)
                                 };
                                 self.doc_link(ui, key);
                             }
@@ -963,10 +995,13 @@ impl Lumo {
             );
         }
         paint.rect_stroke(r, 6., ui.visuals().window_stroke, egui::StrokeKind::Inside);
-        let Some(img) = self
-            .cache
-            .get(&key)
-            .and_then(|e| e.edited.as_ref().map(|v| &v.1).or(e.original.as_ref()))
+        let Some(img) = (!self.current_is_reader_only())
+            .then_some(())
+            .and_then(|()| {
+                self.cache
+                    .get(&key)
+                    .and_then(|e| e.edited.as_ref().map(|v| &v.1).or(e.original.as_ref()))
+            })
         else {
             response.on_hover_text("Open an image to see the RGB histogram");
             return;
@@ -1394,7 +1429,10 @@ impl Lumo {
     }
     pub(super) fn desktop_tick(&mut self, ctx: &egui::Context) {
         let k = self.key();
-        if self.doc().is_some() && self.desktop.recent.first() != Some(&k) {
+        if !self.desktop.reader
+            && self.doc().is_some_and(|d| !self.is_reader_only(&d.path))
+            && self.desktop.recent.first() != Some(&k)
+        {
             let label = &self.docs[k.0].label;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("lumo — {label}")));
             self.desktop.recent.retain(|x| *x != k);
@@ -1518,7 +1556,11 @@ impl Lumo {
         None
     }
     pub(super) fn filmstrip(&mut self, root: &mut Ui) {
-        if self.desktop.reader || self.sequence_len() == 0 || root.available_height() < 260. {
+        if self.desktop.reader
+            || self.current_is_reader_only()
+            || self.sequence_len() == 0
+            || root.available_height() < 260.
+        {
             return;
         }
         let mut open = self.desktop.strip;
@@ -1825,9 +1867,6 @@ impl Lumo {
             self.desktop.page_pan.y = 0.;
         }
         let paper = self.reader_paper_color();
-        ui.ctx()
-            .layer_painter(egui::LayerId::background())
-            .rect_filled(ui.ctx().content_rect(), 0., paper);
         ui.painter().rect_filled(bounds, 0., paper);
         if self.prefs.read_mode != 0 {
             self.paged_reader(ui, bounds, response);

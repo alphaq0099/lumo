@@ -85,7 +85,9 @@ impl Lumo {
                         ctx.send_viewport_cmd(Cmd::StartDrag);
                     }
                 }
-                if let Some(doc) = self.doc().filter(|_| !self.desktop.shelf) {
+                if let Some(doc) = self.doc().filter(|d| {
+                    !self.desktop.shelf && (self.desktop.reader || !self.is_reader_only(&d.path))
+                }) {
                     let max_width = (r.width() - 2. * (3. * BUTTON + 12.)).max(1.);
                     let mut job = egui::text::LayoutJob::simple_singleline(
                         if self.desktop.reader

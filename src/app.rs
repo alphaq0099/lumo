@@ -616,6 +616,9 @@ impl Lumo {
         let mut txt = String::new();
         let mut seen = std::collections::HashSet::new();
         for d in &self.docs {
+            if self.is_reader_only(&d.path) {
+                continue;
+            }
             let p = d.path.to_string_lossy().to_string();
             if !p.is_empty() && seen.insert(p.clone()) {
                 txt.push_str(&p);
@@ -1927,18 +1930,44 @@ impl Lumo {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut change = false;
-                        for (mode, icon, label) in [
-                            (true, icons::Icon::Book, "Reader"),
-                            (false, icons::Icon::Image, "Image"),
-                        ] {
-                            if desktop::item(ui, icon, label, 86., mode == reading, true).clicked()
-                                && mode != reading
-                            {
-                                change = true;
-                            }
-                        }
-                        if change {
+                        let mut next_reader = reading;
+                        let pill_w = 72. + 2. + 78.;
+                        let (outer, _) = ui
+                            .allocate_exact_size(Vec2::new(pill_w + 6., 28.), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(outer, 7., ui.visuals().faint_bg_color);
+                        ui.painter().rect_stroke(
+                            outer,
+                            7.,
+                            ui.visuals().window_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(outer.shrink(3.)), |ui| {
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.;
+                                    for (mode, icon, label, w) in [
+                                        (false, icons::Icon::Image, "Image", 72.),
+                                        (true, icons::Icon::Book, "Reader", 78.),
+                                    ] {
+                                        if reader::pill_segment(
+                                            ui,
+                                            Some(icon),
+                                            label,
+                                            w,
+                                            22.,
+                                            mode == reading,
+                                        )
+                                        .clicked()
+                                        {
+                                            next_reader = mode;
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        if next_reader != reading {
                             self.toggle_reader();
                         }
                     });
@@ -2192,17 +2221,20 @@ impl Lumo {
                 ui.close();
             }
             style::submenu(ui, "Recently viewed", icons::Icon::Images, |ui| {
-                if self.desktop.recent.is_empty() {
-                    ui.weak("No recent images");
-                }
-                for (d, p) in self
+                let recents: Vec<_> = self
                     .desktop
                     .recent
                     .iter()
                     .copied()
+                    .filter(|&(d, _)| {
+                        d < self.docs.len() && !self.is_reader_only(&self.docs[d].path)
+                    })
                     .take(12)
-                    .collect::<Vec<_>>()
-                {
+                    .collect();
+                if recents.is_empty() {
+                    ui.weak("No recent images");
+                }
+                for (d, p) in recents {
                     if desktop::item(
                         ui,
                         icons::Icon::Image,
@@ -2632,7 +2664,7 @@ impl Lumo {
         {
             ui.horizontal(|ui| {
                 let mut detail = String::from("Ready");
-                if let Some(d) = self.doc() {
+                if let Some(d) = self.doc().filter(|d| !self.is_reader_only(&d.path)) {
                     let pos = if self.pages() > 1 {
                         format!("Page {} of {}", self.cur_page + 1, self.pages())
                     } else {
@@ -2655,7 +2687,7 @@ impl Lumo {
                     }
                 }
                 let status = ui.label(egui::RichText::new(detail).size(12.).weak());
-                if let Some(d) = self.doc() {
+                if let Some(d) = self.doc().filter(|d| !self.is_reader_only(&d.path)) {
                     status.on_hover_text(d.path.display().to_string());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2772,7 +2804,7 @@ impl Lumo {
             self.comic_home(ui);
             return;
         }
-        if self.docs.is_empty() {
+        if self.docs.is_empty() || (!self.desktop.reader && self.current_is_reader_only()) {
             self.welcome(ui);
             return;
         }
