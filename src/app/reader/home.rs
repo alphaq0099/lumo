@@ -166,29 +166,11 @@ impl Lumo {
                     ui.spacing_mut().item_spacing.x = 4.;
                     let next_en = cur_x + 1. < max_scroll;
                     let prev_en = cur_x > 1.;
-                    if ui
-                        .add_enabled(
-                            next_en,
-                            egui::Button::new(RichText::new("›").size(15.))
-                                .min_size(Vec2::splat(24.))
-                                .corner_radius(6.),
-                        )
-                        .on_hover_text("Scroll right")
-                        .clicked()
-                    {
+                    if arrow_button(ui, true, next_en, 24., "Scroll right").clicked() {
                         cur_x = (cur_x + step).min(max_scroll);
                         apply_x = Some(cur_x);
                     }
-                    if ui
-                        .add_enabled(
-                            prev_en,
-                            egui::Button::new(RichText::new("‹").size(15.))
-                                .min_size(Vec2::splat(24.))
-                                .corner_radius(6.),
-                        )
-                        .on_hover_text("Scroll left")
-                        .clicked()
-                    {
+                    if arrow_button(ui, false, prev_en, 24., "Scroll left").clicked() {
                         cur_x = (cur_x - step).max(0.);
                         apply_x = Some(cur_x);
                     }
@@ -231,9 +213,8 @@ impl Lumo {
                         },
                         egui::StrokeKind::Inside,
                     );
-                    let mut front_dst = None;
                     for (j, &id) in tile.ids.iter().enumerate().rev() {
-                        let dst = self.home_cover(
+                        let _ = self.home_cover(
                             ui,
                             id,
                             Rect::from_min_size(
@@ -241,13 +222,8 @@ impl Lumo {
                                 Vec2::new(50., 72.),
                             ),
                         );
-                        if j == 0 {
-                            front_dst = Some(dst);
-                        }
                     }
-                    if let Some(dst) = front_dst {
-                        draw_card_progress(ui.painter(), dst, tile.progress, accent);
-                    }
+                    draw_card_progress(ui.painter(), r, tile.progress, accent, 8);
                     let x = if tile.folder.is_some() { 68. } else { 79. };
                     let mut job = egui::text::LayoutJob::simple(
                         tile.label.clone(),
@@ -1127,8 +1103,8 @@ impl Lumo {
         } else {
             Rect::from_min_max(r.min + Vec2::splat(5.), r.max - Vec2::new(5., 58.))
         };
-        let cover_dst = self.home_cover(ui, id, cover);
-        draw_card_progress(paint, cover_dst, stats, accent);
+        let _ = self.home_cover(ui, id, cover);
+        draw_card_progress(paint, r, stats, accent, 8);
         if is_hidden && !list {
             let pill = Rect::from_min_size(cover.min + Vec2::splat(6.), Vec2::new(48., 19.));
             paint.rect_filled(pill, 4., Color32::from_black_alpha(190));

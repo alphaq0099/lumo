@@ -178,11 +178,70 @@ pub(super) fn draw_bookmark_icon(
     painter.add(egui::Shape::closed_line(pts, stroke));
 }
 
+pub(super) fn arrow_button(
+    ui: &mut Ui,
+    right: bool,
+    enabled: bool,
+    size: f32,
+    hover: &str,
+) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    let accent = desktop::accent(ui);
+    let hovered = enabled && resp.hovered();
+    let active = enabled && resp.is_pointer_button_down_on();
+    let fill = if active {
+        accent.gamma_multiply(0.24)
+    } else if hovered {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else if enabled {
+        ui.visuals().widgets.inactive.weak_bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let stroke = if hovered {
+        egui::Stroke::new(1.1, accent.gamma_multiply(0.75))
+    } else {
+        ui.visuals().window_stroke
+    };
+    ui.painter().rect_filled(r, 6., fill);
+    ui.painter()
+        .rect_stroke(r, 6., stroke, egui::StrokeKind::Inside);
+    let fg = if !enabled {
+        ui.visuals().weak_text_color().gamma_multiply(0.45)
+    } else if hovered {
+        accent
+    } else {
+        ui.visuals().text_color()
+    };
+    // Optically centered bold chevron vector stroke (no font baseline shift)
+    let c = r.center() + Vec2::new(if right { 0.7 } else { -0.7 }, 0.);
+    let d = size * 0.165;
+    let dx = if right { d * 0.72 } else { -d * 0.72 };
+    let pts = vec![
+        Pos2::new(c.x - dx, c.y - d),
+        Pos2::new(c.x + dx, c.y),
+        Pos2::new(c.x - dx, c.y + d),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(pts, egui::Stroke::new(2.0, fg)));
+    if enabled {
+        resp.on_hover_text(hover)
+    } else {
+        resp
+    }
+}
+
 pub(super) fn draw_card_progress(
     painter: &egui::Painter,
-    cover: Rect,
+    card: Rect,
     stats: Option<(usize, usize)>,
     accent: Color32,
+    bottom_radius: u8,
 ) {
     let Some((read, total)) = stats else { return };
     if total == 0 || read == 0 {
@@ -190,16 +249,28 @@ pub(super) fn draw_card_progress(
     }
     let frac = (read as f32 / total as f32).clamp(0., 1.);
     let done = read >= total;
-    let h = 2.5;
-    let track = Rect::from_min_max(Pos2::new(cover.left(), cover.bottom() - h), cover.max);
-    painter.rect_filled(track, 0., Color32::from_black_alpha(155));
+    let h = 3.;
+    let radius = egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: bottom_radius,
+        se: bottom_radius,
+    };
+    let track = Rect::from_min_max(Pos2::new(card.left(), card.bottom() - h), card.max);
+    painter.rect_filled(track, radius, Color32::from_black_alpha(150));
+    let fill_radius = egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: bottom_radius,
+        se: if frac >= 0.99 { bottom_radius } else { 0 },
+    };
     let fill = Rect::from_min_max(
         track.min,
         Pos2::new(track.left() + track.width() * frac, track.bottom()),
     );
     painter.rect_filled(
         fill,
-        0.,
+        fill_radius,
         if done {
             Color32::from_rgb(56, 211, 132)
         } else {
@@ -822,7 +893,7 @@ impl Lumo {
         let panel_w = ui.available_width();
         let avail_h = ui.available_height();
         let pill_h = 32.;
-        let footer_h = 74.;
+        let footer_h = 78.;
         let gap = 7.;
         let mid_h = (avail_h - pill_h - footer_h - gap * 2.).max(52.);
 
@@ -894,7 +965,9 @@ impl Lumo {
                                     }
                                     counts[lib.book(folder).status.min(5)] += 1;
                                 }
-                                for (status, icon, label, count) in [
+                                ui.spacing_mut().item_spacing.y = 2.;
+                                let accent = desktop::accent(ui);
+                                for (idx, (status, icon, label, count)) in [
                                     (0, Icon::Images, "All comics", total),
                                     (6, Icon::Star, "Favorites", stars),
                                     (1, Icon::Book, "Reading", counts[1]),
@@ -903,15 +976,24 @@ impl Lumo {
                                     (3, Icon::Minus, "On hold", counts[3]),
                                     (5, Icon::Close, "Dropped", counts[5]),
                                     (7, Icon::Focus, "Hidden", hidden),
-                                ] {
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
                                     if status == 7 && !show_hidden {
                                         continue;
                                     }
-                                    if matches!(status, 3 | 5)
-                                        && count == 0
-                                        && self.desktop.shelf_status != status
-                                    {
-                                        continue;
+                                    if idx == 2 || status == 7 {
+                                        ui.add_space(3.);
+                                        let sep_y = ui.cursor().top();
+                                        ui.painter().line_segment(
+                                            [
+                                                Pos2::new(ui.max_rect().left() + 8., sep_y),
+                                                Pos2::new(ui.max_rect().right() - 8., sep_y),
+                                            ],
+                                            ui.visuals().window_stroke,
+                                        );
+                                        ui.add_space(4.);
                                     }
                                     let active = self.desktop.comics.list.is_empty()
                                         && self.desktop.comics.selected.is_none()
@@ -920,20 +1002,56 @@ impl Lumo {
                                         } else {
                                             self.desktop.shelf_status == status
                                         };
-                                    let row = desktop::item(
+                                    let (rr, row) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 28.),
+                                        Sense::click(),
+                                    );
+                                    if active {
+                                        ui.painter().rect_filled(
+                                            rr,
+                                            6.,
+                                            accent.gamma_multiply(0.16),
+                                        );
+                                    } else if row.hovered() {
+                                        ui.painter().rect_filled(
+                                            rr,
+                                            6.,
+                                            ui.visuals().widgets.hovered.weak_bg_fill,
+                                        );
+                                    }
+                                    let fg = if active {
+                                        accent
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    desktop::glyph(
                                         ui,
+                                        rr.left_center() + Vec2::new(15., 0.),
                                         icon,
-                                        label,
-                                        ui.available_width(),
-                                        active,
-                                        false,
+                                        15.,
+                                        if active {
+                                            accent
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        },
                                     );
                                     ui.painter().text(
-                                        row.rect.right_center() - Vec2::new(9., 0.),
+                                        rr.left_center() + Vec2::new(32., 0.),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        egui::FontId::new(13., desktop::heading_font()),
+                                        fg,
+                                    );
+                                    ui.painter().text(
+                                        rr.right_center() - Vec2::new(10., 0.),
                                         Align2::RIGHT_CENTER,
                                         count,
-                                        egui::FontId::proportional(12.),
-                                        ui.visuals().weak_text_color(),
+                                        egui::FontId::new(12., desktop::heading_font()),
+                                        if active {
+                                            accent
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        },
                                     );
                                     if row.clicked() {
                                         self.desktop.comics.tag.clear();
@@ -988,20 +1106,61 @@ impl Lumo {
                                         let count = self.desktop.comics.collection_count(&name);
                                         let active = self.desktop.comics.list == name
                                             && self.desktop.comics.selected.is_none();
-                                        let row = desktop::item(
-                                            ui,
-                                            Icon::Book,
-                                            &name,
-                                            ui.available_width(),
-                                            active,
-                                            false,
+                                        let accent = desktop::accent(ui);
+                                        let (rr, row) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 28.),
+                                            Sense::click(),
                                         );
+                                        if active {
+                                            ui.painter().rect_filled(
+                                                rr,
+                                                6.,
+                                                accent.gamma_multiply(0.16),
+                                            );
+                                        } else if row.hovered() {
+                                            ui.painter().rect_filled(
+                                                rr,
+                                                6.,
+                                                ui.visuals().widgets.hovered.weak_bg_fill,
+                                            );
+                                        }
+                                        desktop::glyph(
+                                            ui,
+                                            rr.left_center() + Vec2::new(15., 0.),
+                                            Icon::Book,
+                                            14.,
+                                            if active {
+                                                accent
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            },
+                                        );
+                                        ui.painter()
+                                            .with_clip_rect(
+                                                rr.shrink2(Vec2::new(4., 0.))
+                                                    .intersect(ui.clip_rect()),
+                                            )
+                                            .text(
+                                                rr.left_center() + Vec2::new(32., 0.),
+                                                Align2::LEFT_CENTER,
+                                                &name,
+                                                egui::FontId::new(13., desktop::heading_font()),
+                                                if active {
+                                                    accent
+                                                } else {
+                                                    ui.visuals().text_color()
+                                                },
+                                            );
                                         ui.painter().text(
-                                            row.rect.right_center() - Vec2::new(9., 0.),
+                                            rr.right_center() - Vec2::new(10., 0.),
                                             Align2::RIGHT_CENTER,
                                             count,
-                                            egui::FontId::proportional(12.),
-                                            ui.visuals().weak_text_color(),
+                                            egui::FontId::new(12., desktop::heading_font()),
+                                            if active {
+                                                accent
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            },
                                         );
                                         if row.clicked() {
                                             self.desktop.comics.tag.clear();
@@ -1095,7 +1254,7 @@ impl Lumo {
                                                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
                                                 Color32::WHITE,
                                             );
-                                            draw_card_progress(ui.painter(), dst, stats, accent);
+                                            let _ = dst;
                                         }
                                         let mut desc = format!(
                                             "{} chapter{}",
@@ -1127,6 +1286,7 @@ impl Lumo {
                                             egui::FontId::proportional(11.),
                                             ui.visuals().weak_text_color(),
                                         );
+                                        draw_card_progress(ui.painter(), r, stats, accent, 5);
                                         if row.on_hover_text(series_name(&folder)).clicked() {
                                             self.desktop.comics.selected = Some(folder);
                                             self.desktop.shelf_query.clear();
@@ -1166,18 +1326,38 @@ impl Lumo {
                             .color(ui.visuals().weak_text_color()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let manage = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Manage")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(desktop::accent(ui)),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text("Add, hide, remove, or toggle Oneshot folders");
-                        if manage.clicked() {
+                        let accent = desktop::accent(ui);
+                        let (mr, manage) =
+                            ui.allocate_exact_size(Vec2::new(62., 22.), Sense::click());
+                        let fill = if manage.is_pointer_button_down_on() {
+                            accent.gamma_multiply(0.28)
+                        } else if manage.hovered() {
+                            accent.gamma_multiply(0.20)
+                        } else {
+                            accent.gamma_multiply(0.10)
+                        };
+                        let stroke = egui::Stroke::new(
+                            1.,
+                            if manage.hovered() {
+                                accent
+                            } else {
+                                accent.gamma_multiply(0.35)
+                            },
+                        );
+                        ui.painter().rect_filled(mr, 6., fill);
+                        ui.painter()
+                            .rect_stroke(mr, 6., stroke, egui::StrokeKind::Inside);
+                        ui.painter().text(
+                            mr.center(),
+                            Align2::CENTER_CENTER,
+                            "Manage",
+                            egui::FontId::new(11.5, desktop::heading_font()),
+                            accent,
+                        );
+                        if manage
+                            .on_hover_text("Add, hide, remove, or toggle Oneshot folders")
+                            .clicked()
+                        {
                             self.desktop.comics.runtime.managing_folders = true;
                         }
                     });

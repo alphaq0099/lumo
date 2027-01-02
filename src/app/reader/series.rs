@@ -312,6 +312,8 @@ pub(super) struct Runtime {
     pub(super) adv_focus: bool,
     pub(super) sidebar_tab: usize,
     pub(super) carousel_idx: usize,
+    pub(super) carousel_dir: f32,
+    pub(super) carousel_anim: Option<Instant>,
     pub(super) managing_folders: bool,
 }
 #[derive(Default, Debug)]
@@ -3052,31 +3054,51 @@ impl Lumo {
             }
             paint.add(mesh);
         }
+        let (slide_shift, slide_alpha) =
+            if home && let Some(t0) = self.desktop.comics.runtime.carousel_anim {
+                let p = (t0.elapsed().as_secs_f32() / 0.24).clamp(0., 1.);
+                if p < 1. {
+                    ui.ctx().request_repaint();
+                    let ease = 1. - (1. - p).powi(3);
+                    (
+                        self.desktop.comics.runtime.carousel_dir * (1. - ease) * 44.,
+                        (0.25 + 0.75 * ease).clamp(0., 1.),
+                    )
+                } else {
+                    self.desktop.comics.runtime.carousel_anim = None;
+                    (0., 1.)
+                }
+            } else {
+                (0., 1.)
+            };
         let pad = if compact {
             12.
         } else {
             (w * 0.016).clamp(12., 22.)
         };
         let cw = ((h - 2. * pad) * 0.7).min(w * 0.26);
-        let thumb = Rect::from_min_size(r.min + Vec2::splat(pad), Vec2::new(cw, h - 2. * pad));
+        let thumb_base = Rect::from_min_size(r.min + Vec2::splat(pad), Vec2::new(cw, h - 2. * pad));
+        let thumb = thumb_base.translate(Vec2::new(slide_shift, 0.));
         if let Some(Ok(t)) = cover {
             let dst = Rect::from_center_size(
                 thumb.center(),
                 fit_size(t.size_vec2(), cw, thumb.height(), 2),
             );
+            let banner_paint = paint.with_clip_rect(banner.intersect(ui.clip_rect()));
+            let tint = Color32::from_white_alpha((slide_alpha * 255.) as u8);
             for n in 1..=7 {
-                paint.rect_filled(
+                banner_paint.rect_filled(
                     dst.translate(Vec2::new(0., 4.)).expand(n as f32),
                     10.,
-                    Color32::from_black_alpha(10),
+                    Color32::from_black_alpha((10. * slide_alpha) as u8),
                 );
             }
-            paint.add(
-                egui::epaint::RectShape::filled(dst, 9., Color32::WHITE)
+            banner_paint.add(
+                egui::epaint::RectShape::filled(dst, 9., tint)
                     .with_texture(t.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))),
             );
         }
-        let x = thumb.right() + pad * 1.55;
+        let x = thumb_base.right() + pad * 1.55;
         let full = (r.right() - pad - x).max(32.);
         let lib = &self.desktop.comics;
         let path = &lib.paths[i];
@@ -3118,11 +3140,12 @@ impl Lumo {
         let mut body = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(
-                    Pos2::new(x, top),
+                    Pos2::new(x + slide_shift, top),
                     Vec2::new(full, r.bottom() - top),
                 ))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        body.set_clip_rect(banner.intersect(ui.clip_rect()));
         let ui = &mut body;
         let title = series_name(folder);
         let mut font = if compact {
@@ -3355,49 +3378,52 @@ impl Lumo {
                 let reading_n = self.desktop.comics.reading_folders().len();
                 if reading_n > 1 {
                     let mut idx = self.desktop.comics.runtime.carousel_idx.min(reading_n - 1);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.;
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("›").size(15.))
-                                    .min_size(Vec2::splat(26.))
-                                    .corner_radius(6.),
-                            )
-                            .on_hover_text("Next reading series")
-                            .clicked()
-                        {
-                            idx = (idx + 1) % reading_n;
+                    let mut next_dir = None;
+                    let ctrl_rect = Rect::from_min_max(
+                        Pos2::new((r.right() - 230.).max(r.left() + pad), r.bottom() - 40.),
+                        Pos2::new(r.right() - pad, r.bottom() - 12.),
+                    );
+                    let mut ctrl = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(ctrl_rect)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    ctrl.set_clip_rect(banner.intersect(ctrl.clip_rect()));
+                    ctrl.spacing_mut().item_spacing.x = 6.;
+                    if arrow_button(&mut ctrl, true, true, 26., "Next reading series").clicked() {
+                        idx = (idx + 1) % reading_n;
+                        next_dir = Some(1.);
+                    }
+                    if arrow_button(&mut ctrl, false, true, 26., "Previous reading series")
+                        .clicked()
+                    {
+                        idx = (idx + reading_n - 1) % reading_n;
+                        next_dir = Some(-1.);
+                    }
+                    ctrl.add_space(4.);
+                    for dot in (0..reading_n.min(8)).rev() {
+                        let active = dot == idx;
+                        let sz = Vec2::new(if active { 16. } else { 6. }, 6.);
+                        let (dr, resp) = ctrl.allocate_exact_size(sz, Sense::click());
+                        ctrl.painter().rect_filled(
+                            dr,
+                            3.,
+                            if active {
+                                accent
+                            } else {
+                                Color32::from_white_alpha(if resp.hovered() { 185 } else { 95 })
+                            },
+                        );
+                        if resp.clicked() && dot != idx {
+                            next_dir = Some(if dot > idx { 1. } else { -1. });
+                            idx = dot;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("‹").size(15.))
-                                    .min_size(Vec2::splat(26.))
-                                    .corner_radius(6.),
-                            )
-                            .on_hover_text("Previous reading series")
-                            .clicked()
-                        {
-                            idx = (idx + reading_n - 1) % reading_n;
-                        }
-                        ui.add_space(4.);
-                        for dot in (0..reading_n.min(8)).rev() {
-                            let active = dot == idx;
-                            let sz = Vec2::new(if active { 16. } else { 6. }, 6.);
-                            let (dr, resp) = ui.allocate_exact_size(sz, Sense::click());
-                            ui.painter().rect_filled(
-                                dr,
-                                3.,
-                                if active {
-                                    accent
-                                } else {
-                                    Color32::from_white_alpha(if resp.hovered() { 180 } else { 95 })
-                                },
-                            );
-                            if resp.clicked() {
-                                idx = dot;
-                            }
-                        }
-                    });
+                    }
+                    if let Some(dir) = next_dir {
+                        self.desktop.comics.runtime.carousel_dir = dir;
+                        self.desktop.comics.runtime.carousel_anim = Some(Instant::now());
+                        ui.ctx().request_repaint();
+                    }
                     self.desktop.comics.runtime.carousel_idx = idx;
                 }
             } else {
