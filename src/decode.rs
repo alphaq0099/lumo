@@ -123,7 +123,9 @@ pub fn decode_bytes(bytes: &[u8], forced: &Option<ImageFormat>) -> anyhow::Resul
     }
 
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    if let Some(f) = forced {
+    if reader.format().is_none()
+        && let Some(f) = forced
+    {
         reader.set_format(*f);
     }
 
@@ -240,4 +242,31 @@ fn decode_jxl(_bytes: &[u8]) -> anyhow::Result<DynamicImage> {
     Err(anyhow::anyhow!(
         "This build has no JPEG XL support (feature `jxl`)."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_webp_and_png_even_with_jpeg_extension() {
+        let src = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([24, 140, 220, 255]),
+        ));
+
+        for real_fmt in [ImageFormat::WebP, ImageFormat::Png] {
+            let mut buf = Cursor::new(Vec::new());
+            src.write_to(&mut buf, real_fmt).expect("encode fixture");
+            let bytes = buf.into_inner();
+            if real_fmt == ImageFormat::WebP {
+                assert!(bytes.starts_with(b"RIFF"));
+            }
+            let decoded =
+                decode_bytes(&bytes, &Some(ImageFormat::Jpeg)).expect("sniff real format");
+            assert_eq!(decoded.width(), 2);
+            assert_eq!(decoded.height(), 2);
+        }
+    }
 }

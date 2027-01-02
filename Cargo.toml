@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
 description = "A fast, lightweight image viewer, manga & comic reader, and photo editor"

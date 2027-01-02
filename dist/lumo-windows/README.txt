@@ -1,4 +1,4 @@
-lumo 0.6.0 — Windows x64 build
+lumo 0.6.1 — Windows x64 build
 ================================
 
 Quick start

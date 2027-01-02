@@ -7,7 +7,7 @@
 <p><strong>A fast, lightweight image viewer, manga &amp; comic reader, and photo editor.</strong></p>
 
 <p>
-  <a href="https://github.com/alphaq0099/lumo/releases/latest"><img alt="Latest release" src="https://img.shields.io/badge/release-v0.6.0-3b82f6?style=flat-square" /></a>
+  <a href="https://github.com/alphaq0099/lumo/releases/latest"><img alt="Latest release" src="https://img.shields.io/badge/release-v0.6.1-3b82f6?style=flat-square" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-475569?style=flat-square" />
   <img alt="Rust and egui" src="https://img.shields.io/badge/built%20with-Rust%20%26%20egui-d97706?style=flat-square" />
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" /></a>
@@ -26,7 +26,7 @@
 
 </div>
 
-![lumo 0.6.0 Image Workspace in Graphite theme showing an alpine twilight landscape, Library, Filmstrip, and Adjustments with live RGB histogram](assets/desktop.png)
+![lumo 0.6.1 Image Workspace in Graphite theme showing an alpine twilight landscape, Library, Filmstrip, and Adjustments with live RGB histogram](assets/desktop.png)
 
 <p align="center"><sub>Image Workspace — Graphite theme with collapsible Library, Filmstrip, and Adjustments panels</sub></p>
 
@@ -129,7 +129,7 @@ Press `Ctrl+,` or choose **Edit → Preferences** to search across all **11 cate
 
 ## Install
 
-[Download the latest release (`v0.6.0`)](https://github.com/alphaq0099/lumo/releases/latest) or [build from source](#build).
+[Download the latest release (`v0.6.1`)](https://github.com/alphaq0099/lumo/releases/latest) or [build from source](#build).
 
 | Platform | Package | Use it for |
 | --- | --- | --- |
@@ -147,6 +147,13 @@ unzip lumo-linux-x64.zip -d lumo-linux && cd lumo-linux
 ```
 
 Use `./install.sh --system` to install under `/usr/local`, or `./install.sh --uninstall` to remove the binary, menu entry, and icon (settings in `~/.config/lumo` are preserved). You can also run `./lumo` straight from the extracted folder.
+
+<details>
+<summary>What's new in v0.6.1</summary>
+
+- Fixed `Format error decoding Jpeg: Illegal start bytes:5249` when WebP (or PNG/other) images are saved with a mismatched `.jpg`/`.jpeg` file extension. Lumo now trusts magic-byte format detection first and only falls back to the extension when the header is unrecognized.
+
+</details>
 
 <details>
 <summary>What's new in v0.6.0</summary>
