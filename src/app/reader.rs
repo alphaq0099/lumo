@@ -97,46 +97,198 @@ pub(super) fn draw_search_icon(painter: &egui::Painter, center: Pos2, color: Col
     painter.line_segment([c + Vec2::new(3.1, 3.1), c + Vec2::new(6.2, 6.2)], stroke);
 }
 
-pub(super) fn pill_segment(
+#[derive(Clone, Copy)]
+pub(super) enum PillIcon {
+    Glyph(Icon),
+    Grid,
+    List,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PillItem<'a> {
+    pub(super) label: &'a str,
+    pub(super) width: f32,
+    pub(super) icon: Option<PillIcon>,
+}
+
+#[derive(Clone, Copy)]
+struct SlideState {
+    from_x: f32,
+    from_w: f32,
+    to_x: f32,
+    to_w: f32,
+    target: usize,
+    started: Option<f64>,
+}
+
+/// Shared fluid segmented pill with cubic ease-out sliding thumb, accent border,
+/// hover tint on inactive segments, and overlap-blended icon/label colors.
+pub(super) fn sliding_pill(
     ui: &mut Ui,
-    icon: Option<Icon>,
-    label: &str,
-    width: f32,
+    id: egui::Id,
+    items: &[PillItem<'_>],
     height: f32,
-    active: bool,
-) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let v = ui.style().interact_selectable(&resp, active);
-    if active || resp.hovered() {
-        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
+    active: usize,
+    bg: Option<Color32>,
+) -> Option<usize> {
+    const GAP: f32 = 2.;
+    const PAD: f32 = 3.;
+    const DUR: f64 = 0.20;
+    if items.is_empty() {
+        return None;
     }
-    let fg = if active {
-        desktop::accent(ui)
-    } else {
-        ui.visuals().text_color()
+    let active = active.min(items.len() - 1);
+    let total_w: f32 =
+        items.iter().map(|it| it.width).sum::<f32>() + GAP * (items.len().saturating_sub(1) as f32);
+    let (outer, _) = ui.allocate_exact_size(
+        Vec2::new(total_w + PAD * 2., height + PAD * 2.),
+        Sense::hover(),
+    );
+    let inner = outer.shrink(PAD);
+    let accent = desktop::accent(ui);
+    ui.painter()
+        .rect_filled(outer, 7., bg.unwrap_or(ui.visuals().faint_bg_color));
+    ui.painter().rect_stroke(
+        outer,
+        7.,
+        ui.visuals().window_stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let mut offsets = Vec::with_capacity(items.len());
+    let mut x = 0.;
+    for it in items {
+        offsets.push((x, it.width));
+        x += it.width + GAP;
+    }
+    let (target_x, target_w) = offsets[active];
+    let now = ui.ctx().input(|i| i.time);
+    let mut state = ui
+        .ctx()
+        .data(|d| d.get_temp::<SlideState>(id))
+        .unwrap_or(SlideState {
+            from_x: target_x,
+            from_w: target_w,
+            to_x: target_x,
+            to_w: target_w,
+            target: active,
+            started: None,
+        });
+    let eased_now = |st: SlideState| -> (f32, f32, bool) {
+        if let Some(t0) = st.started {
+            let p = ((now - t0) / DUR).clamp(0., 1.);
+            let e = (1. - (1. - p).powi(3)) as f32;
+            (
+                st.from_x + (st.to_x - st.from_x) * e,
+                st.from_w + (st.to_w - st.from_w) * e,
+                p < 1.,
+            )
+        } else {
+            (st.to_x, st.to_w, false)
+        }
     };
-    let font = egui::FontId::proportional(13.);
-    if let Some(ic) = icon {
-        let text_w = ui
-            .painter()
-            .layout_no_wrap(label.into(), font.clone(), fg)
-            .size()
-            .x;
-        let total_w = 14. + 6. + text_w;
-        let start_x = r.center().x - total_w * 0.5;
-        desktop::glyph(ui, Pos2::new(start_x + 7., r.center().y), ic, 14., fg);
-        ui.painter().text(
-            Pos2::new(start_x + 20., r.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font,
-            fg,
-        );
-    } else {
-        ui.painter()
-            .text(r.center(), Align2::CENTER_CENTER, label, font, fg);
+    if state.target != active {
+        let (cur_x, cur_w, _) = eased_now(state);
+        state = SlideState {
+            from_x: cur_x,
+            from_w: cur_w,
+            to_x: target_x,
+            to_w: target_w,
+            target: active,
+            started: Some(now),
+        };
+    } else if state.started.is_none() {
+        state.from_x = target_x;
+        state.from_w = target_w;
+        state.to_x = target_x;
+        state.to_w = target_w;
+    } else if (state.to_x - target_x).abs() > 0.5 || (state.to_w - target_w).abs() > 0.5 {
+        state.to_x = target_x;
+        state.to_w = target_w;
     }
-    resp
+    let (thumb_x, thumb_w, animating) = eased_now(state);
+    if animating {
+        ui.ctx().request_repaint();
+    } else {
+        state.started = None;
+        state.from_x = target_x;
+        state.from_w = target_w;
+        state.to_x = target_x;
+        state.to_w = target_w;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, state));
+
+    let thumb_r = Rect::from_min_size(
+        Pos2::new(inner.left() + thumb_x, inner.top()),
+        Vec2::new(thumb_w, height),
+    );
+    ui.painter()
+        .rect_filled(thumb_r, 5., accent.gamma_multiply(0.20));
+    ui.painter().rect_stroke(
+        thumb_r,
+        5.,
+        egui::Stroke::new(1., accent.gamma_multiply(0.32)),
+        egui::StrokeKind::Inside,
+    );
+
+    let base_fg = ui.visuals().text_color();
+    let font = egui::FontId::proportional(13.);
+    let mut clicked = None;
+    for (idx, it) in items.iter().enumerate() {
+        let (sx, sw) = offsets[idx];
+        let seg_r = Rect::from_min_size(
+            Pos2::new(inner.left() + sx, inner.top()),
+            Vec2::new(sw, height),
+        );
+        let resp = ui.interact(seg_r, id.with(("seg", idx)), Sense::click());
+        if resp.hovered() && idx != active {
+            ui.painter().rect_filled(
+                seg_r,
+                5.,
+                ui.visuals()
+                    .widgets
+                    .hovered
+                    .weak_bg_fill
+                    .gamma_multiply(0.65),
+            );
+        }
+        let overlap = ((thumb_x + thumb_w).min(sx + sw) - thumb_x.max(sx)).max(0.);
+        let mix = (overlap / sw.max(1.)).clamp(0., 1.);
+        let fg = base_fg.lerp_to_gamma(accent, mix);
+        if let Some(ic) = it.icon {
+            let text_w = ui
+                .painter()
+                .layout_no_wrap(it.label.into(), font.clone(), fg)
+                .size()
+                .x;
+            let start_x = seg_r.center().x - (14. + 6. + text_w) * 0.5;
+            let ic_center = Pos2::new(start_x + 7., seg_r.center().y);
+            match ic {
+                PillIcon::Glyph(g) => desktop::glyph(ui, ic_center, g, 14., fg),
+                PillIcon::Grid => draw_grid_icon(ui.painter(), ic_center, fg),
+                PillIcon::List => draw_list_icon(ui.painter(), ic_center, fg),
+            }
+            ui.painter().text(
+                Pos2::new(start_x + 20., seg_r.center().y),
+                Align2::LEFT_CENTER,
+                it.label,
+                font.clone(),
+                fg,
+            );
+        } else {
+            ui.painter().text(
+                seg_r.center(),
+                Align2::CENTER_CENTER,
+                it.label,
+                font.clone(),
+                fg,
+            );
+        }
+        if resp.clicked() {
+            clicked = Some(idx);
+        }
+    }
+    clicked
 }
 
 pub(super) fn is_hidden_chapter(lib: &Library, path: &Path) -> bool {
@@ -998,23 +1150,33 @@ impl Lumo {
 
         // 1. Pill tabs: Browse | Lists | Series
         let mut tab = self.desktop.comics.runtime.sidebar_tab.min(2);
-        egui::Frame::NONE
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().window_stroke)
-            .corner_radius(7.)
-            .inner_margin(egui::Margin::same(3))
-            .show(ui, |ui| {
-                ui.set_width((panel_w - 8.).max(60.));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    let seg_w = ((ui.available_width() - 4.) / 3.).max(30.);
-                    for (idx, label) in [(0, "Browse"), (1, "Lists"), (2, "Series")] {
-                        if pill_segment(ui, None, label, seg_w, 24., tab == idx).clicked() {
-                            tab = idx;
-                        }
-                    }
-                });
-            });
+        let seg_w = ((panel_w - 6. - 4.) / 3.).max(30.);
+        if let Some(next) = sliding_pill(
+            ui,
+            egui::Id::unique("sidebar-browse-pill"),
+            &[
+                PillItem {
+                    label: "Browse",
+                    width: seg_w,
+                    icon: None,
+                },
+                PillItem {
+                    label: "Lists",
+                    width: seg_w,
+                    icon: None,
+                },
+                PillItem {
+                    label: "Series",
+                    width: seg_w,
+                    icon: None,
+                },
+            ],
+            24.,
+            tab,
+            None,
+        ) {
+            tab = next;
+        }
         self.desktop.comics.runtime.sidebar_tab = tab;
         ui.add_space(gap);
 

@@ -1222,40 +1222,31 @@ impl Lumo {
                                         ui.add_space(6.);
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.;
-                                            egui::Frame::NONE
-                                                .fill(ui.visuals().extreme_bg_color)
-                                                .stroke(ui.visuals().window_stroke)
-                                                .corner_radius(7.)
-                                                .inner_margin(egui::Margin::same(2))
-                                                .show(ui, |ui| {
-                                                    ui.spacing_mut().item_spacing.x = 2.;
-                                                    if pill_segment(
-                                                        ui,
-                                                        None,
-                                                        "Series",
-                                                        58.,
-                                                        22.,
-                                                        !is_oneshot,
-                                                    )
-                                                    .clicked()
-                                                        && is_oneshot
-                                                    {
-                                                        action = Some((root.clone(), "series"));
-                                                    }
-                                                    if pill_segment(
-                                                        ui,
-                                                        None,
-                                                        "Oneshot folder",
-                                                        104.,
-                                                        22.,
-                                                        is_oneshot,
-                                                    )
-                                                    .clicked()
-                                                        && !is_oneshot
-                                                    {
-                                                        action = Some((root.clone(), "oneshot"));
-                                                    }
-                                                });
+                                            if let Some(next) = sliding_pill(
+                                                ui,
+                                                egui::Id::unique(("folder-mode-pill", &root)),
+                                                &[
+                                                    PillItem {
+                                                        label: "Series",
+                                                        width: 58.,
+                                                        icon: None,
+                                                    },
+                                                    PillItem {
+                                                        label: "Oneshot folder",
+                                                        width: 104.,
+                                                        icon: None,
+                                                    },
+                                                ],
+                                                22.,
+                                                usize::from(is_oneshot),
+                                                Some(ui.visuals().extreme_bg_color),
+                                            ) {
+                                                if next == 0 && is_oneshot {
+                                                    action = Some((root.clone(), "series"));
+                                                } else if next == 1 && !is_oneshot {
+                                                    action = Some((root.clone(), "oneshot"));
+                                                }
+                                            }
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {

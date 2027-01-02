@@ -750,32 +750,29 @@ impl Lumo {
                             &mut self.desktop.history
                         };
                         ui.add_space(GUTTER);
-                        egui::Frame::NONE
-                            .fill(ui.visuals().faint_bg_color)
-                            .stroke(ui.visuals().window_stroke)
-                            .corner_radius(7.)
-                            .inner_margin(egui::Margin::same(3))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.;
-                                let compact = ui.available_width() < 150.;
-                                for (history, name, w) in [
-                                    (false, "Library", if compact { 56. } else { 66. }),
-                                    (true, "History", if compact { 56. } else { 66. }),
-                                ] {
-                                    if reader::pill_segment(
-                                        ui,
-                                        None,
-                                        name,
-                                        w,
-                                        22.,
-                                        *tab_state == history,
-                                    )
-                                    .clicked()
-                                    {
-                                        *tab_state = history;
-                                    }
-                                }
-                            });
+                        let compact = ui.available_width() < 156.;
+                        let w = if compact { 56. } else { 66. };
+                        if let Some(next) = reader::sliding_pill(
+                            ui,
+                            egui::Id::unique(("sidebar-mode-pill", reading)),
+                            &[
+                                reader::PillItem {
+                                    label: "Library",
+                                    width: w,
+                                    icon: None,
+                                },
+                                reader::PillItem {
+                                    label: "History",
+                                    width: w,
+                                    icon: None,
+                                },
+                            ],
+                            22.,
+                            usize::from(*tab_state),
+                            None,
+                        ) {
+                            *tab_state = next == 1;
+                        }
                     }
                     if close(ui) {
                         if reading {

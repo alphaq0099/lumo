@@ -491,47 +491,28 @@ impl Lumo {
                                     }
                                 });
                             });
-                        egui::Frame::NONE
-                            .fill(ui.visuals().faint_bg_color)
-                            .stroke(ui.visuals().window_stroke)
-                            .corner_radius(7.)
-                            .inner_margin(egui::Margin::same(3))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.;
-                                let seg_h = CTRL_H - 8.;
-                                for (is_list, text) in [(true, "List"), (false, "Grid")] {
-                                    let active = home.list_view == is_list;
-                                    let w = if is_list { 60. } else { 62. };
-                                    let (r, resp) =
-                                        ui.allocate_exact_size(Vec2::new(w, seg_h), Sense::click());
-                                    let v = ui.style().interact_selectable(&resp, active);
-                                    if active || resp.hovered() {
-                                        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
-                                    }
-                                    let fg = if active {
-                                        desktop::accent(ui)
-                                    } else {
-                                        ui.visuals().text_color()
-                                    };
-                                    let icon_c = r.left_center() + Vec2::new(14., 0.);
-                                    if is_list {
-                                        draw_list_icon(ui.painter(), icon_c, fg);
-                                    } else {
-                                        draw_grid_icon(ui.painter(), icon_c, fg);
-                                    }
-                                    ui.painter().text(
-                                        r.left_center() + Vec2::new(26., 0.),
-                                        Align2::LEFT_CENTER,
-                                        text,
-                                        egui::FontId::proportional(13.),
-                                        fg,
-                                    );
-                                    if resp.clicked() {
-                                        home.list_view = is_list;
-                                        changed = true;
-                                    }
-                                }
-                            });
+                        if let Some(next) = sliding_pill(
+                            ui,
+                            egui::Id::unique("home-view-pill"),
+                            &[
+                                PillItem {
+                                    label: "Grid",
+                                    width: 62.,
+                                    icon: Some(PillIcon::Grid),
+                                },
+                                PillItem {
+                                    label: "List",
+                                    width: 60.,
+                                    icon: Some(PillIcon::List),
+                                },
+                            ],
+                            CTRL_H - 8.,
+                            usize::from(home.list_view),
+                            None,
+                        ) {
+                            home.list_view = next == 1;
+                            changed = true;
+                        }
                         if !home.list_view && ui.available_width() > 115. {
                             let accent = desktop::accent(ui);
                             ui.scope(|ui| {
