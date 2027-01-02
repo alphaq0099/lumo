@@ -1896,9 +1896,38 @@ impl Lumo {
                                 ui.close();
                                 self.add_series();
                             }
+                            if reader::menu_custom_item(
+                                ui,
+                                "Manage folders…",
+                                222.,
+                                false,
+                                |p, c, bg, fg| reader::draw_folder_cog_icon(p, c, bg, fg, 0.85),
+                            )
+                            .clicked()
+                            {
+                                ui.close();
+                                self.open_manage_folders();
+                            }
+                            if desktop::item(
+                                ui,
+                                icons::Icon::Refresh,
+                                "Refresh library",
+                                222.,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                ui.close();
+                                self.refresh_library(ui.ctx());
+                            }
                             ui.separator();
                             self.preference_link(ui, 4, "Preferences…");
                         });
+                        if width > 560. {
+                            self.menu_reader_library(ui);
+                            self.menu_reader_view(ui);
+                        }
                         self.menu_reader(ui);
                         if width > 480. {
                             self.menu_about(ui);
@@ -1935,6 +1964,7 @@ impl Lumo {
                         let pill_w = 72. + 2. + 78.;
                         let (outer, _) = ui
                             .allocate_exact_size(Vec2::new(pill_w + 6., 28.), egui::Sense::hover());
+                        let accent = desktop::accent(ui);
                         ui.painter()
                             .rect_filled(outer, 7., ui.visuals().faint_bg_color);
                         ui.painter().rect_stroke(
@@ -1943,31 +1973,90 @@ impl Lumo {
                             ui.visuals().window_stroke,
                             egui::StrokeKind::Inside,
                         );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(outer.shrink(3.)), |ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.;
-                                    for (mode, icon, label, w) in [
-                                        (false, icons::Icon::Image, "Image", 72.),
-                                        (true, icons::Icon::Book, "Reader", 78.),
-                                    ] {
-                                        if reader::pill_segment(
-                                            ui,
-                                            Some(icon),
-                                            label,
-                                            w,
-                                            22.,
-                                            mode == reading,
-                                        )
-                                        .clicked()
-                                        {
-                                            next_reader = mode;
-                                        }
-                                    }
-                                },
+                        let inner = outer.shrink(3.);
+                        let t_raw = ui.ctx().animate_bool_with_time(
+                            egui::Id::unique("mode-pill-slide"),
+                            reading,
+                            0.20,
+                        );
+                        let t = 1. - (1. - t_raw).powi(3);
+                        let thumb_x = inner.left() + 74. * t;
+                        let thumb_w = 72. + 6. * t;
+                        let thumb_r = Rect::from_min_size(
+                            Pos2::new(thumb_x, inner.top()),
+                            Vec2::new(thumb_w, 22.),
+                        );
+                        ui.painter()
+                            .rect_filled(thumb_r, 5., accent.gamma_multiply(0.20));
+                        ui.painter().rect_stroke(
+                            thumb_r,
+                            5.,
+                            egui::Stroke::new(1., accent.gamma_multiply(0.32)),
+                            egui::StrokeKind::Inside,
+                        );
+                        let base_fg = ui.visuals().text_color();
+                        let font = egui::FontId::proportional(13.);
+                        for (mode, icon, label, sx, sw, mix) in [
+                            (
+                                false,
+                                icons::Icon::Image,
+                                "Image",
+                                inner.left(),
+                                72.,
+                                1. - t,
+                            ),
+                            (
+                                true,
+                                icons::Icon::Book,
+                                "Reader",
+                                inner.left() + 74.,
+                                78.,
+                                t,
+                            ),
+                        ] {
+                            let seg_r =
+                                Rect::from_min_size(Pos2::new(sx, inner.top()), Vec2::new(sw, 22.));
+                            let resp = ui.interact(
+                                seg_r,
+                                egui::Id::unique(("mode-pill-btn", mode)),
+                                egui::Sense::click(),
                             );
-                        });
+                            if resp.hovered() && mode != reading {
+                                ui.painter().rect_filled(
+                                    seg_r,
+                                    5.,
+                                    ui.visuals()
+                                        .widgets
+                                        .hovered
+                                        .weak_bg_fill
+                                        .gamma_multiply(0.65),
+                                );
+                            }
+                            let fg = base_fg.lerp_to_gamma(accent, mix.clamp(0., 1.));
+                            let text_w = ui
+                                .painter()
+                                .layout_no_wrap(label.into(), font.clone(), fg)
+                                .size()
+                                .x;
+                            let start_x = seg_r.center().x - (14. + 6. + text_w) * 0.5;
+                            desktop::glyph(
+                                ui,
+                                Pos2::new(start_x + 7., seg_r.center().y),
+                                icon,
+                                14.,
+                                fg,
+                            );
+                            ui.painter().text(
+                                Pos2::new(start_x + 20., seg_r.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                font.clone(),
+                                fg,
+                            );
+                            if resp.clicked() {
+                                next_reader = mode;
+                            }
+                        }
                         if next_reader != reading {
                             self.toggle_reader();
                         }

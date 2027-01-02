@@ -178,6 +178,110 @@ pub(super) fn draw_bookmark_icon(
     painter.add(egui::Shape::closed_line(pts, stroke));
 }
 
+pub(super) fn draw_folder_cog_icon(
+    p: &egui::Painter,
+    c: Pos2,
+    bg: Color32,
+    fg: Color32,
+    scale: f32,
+) {
+    let stroke = egui::Stroke::new((1.45 * scale).max(1.2), fg);
+    let folder_pts = vec![
+        c + Vec2::new(-7.0, -4.4) * scale,
+        c + Vec2::new(-6.6, -5.4) * scale,
+        c + Vec2::new(-5.6, -5.8) * scale,
+        c + Vec2::new(-2.4, -5.8) * scale,
+        c + Vec2::new(-1.5, -5.3) * scale,
+        c + Vec2::new(-0.3, -3.9) * scale,
+        c + Vec2::new(0.6, -3.5) * scale,
+        c + Vec2::new(5.1, -3.5) * scale,
+        c + Vec2::new(6.1, -3.1) * scale,
+        c + Vec2::new(6.5, -2.1) * scale,
+        c + Vec2::new(6.5, 4.0) * scale,
+        c + Vec2::new(6.1, 5.0) * scale,
+        c + Vec2::new(5.1, 5.4) * scale,
+        c + Vec2::new(-5.6, 5.4) * scale,
+        c + Vec2::new(-6.6, 5.0) * scale,
+        c + Vec2::new(-7.0, 4.0) * scale,
+    ];
+    p.add(egui::Shape::closed_line(folder_pts, stroke));
+    let gc = c + Vec2::new(4.3, 3.3) * scale;
+    let cog_stroke = egui::Stroke::new((1.2 * scale).max(1.05), fg);
+    p.circle_filled(gc, 4.0 * scale, bg);
+    p.circle_stroke(gc, 2.05 * scale, cog_stroke);
+    for k in 0..6 {
+        let ang = k as f32 * std::f32::consts::TAU / 6. + std::f32::consts::FRAC_PI_6;
+        let dir = Vec2::new(ang.cos(), ang.sin());
+        p.line_segment(
+            [gc + dir * (2.05 * scale), gc + dir * (3.35 * scale)],
+            cog_stroke,
+        );
+    }
+}
+
+pub(super) fn menu_custom_item(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    active: bool,
+    draw_icon: impl FnOnce(&egui::Painter, Pos2, Color32, Color32),
+) -> egui::Response {
+    let (r, response) = ui.allocate_exact_size(Vec2::new(width, 27.), Sense::click());
+    let v = ui.style().interact_selectable(&response, active);
+    if active || response.hovered() {
+        ui.painter().rect_filled(r, 5., v.weak_bg_fill);
+    }
+    let color = if active {
+        desktop::accent(ui)
+    } else {
+        v.fg_stroke.color
+    };
+    let icon_fg = if !active && !response.hovered() {
+        ui.visuals().weak_text_color()
+    } else {
+        color
+    };
+    let icon_bg = if active || response.hovered() {
+        v.weak_bg_fill
+    } else {
+        ui.visuals().window_fill
+    };
+    let center = r.left_center();
+    draw_icon(ui.painter(), center + Vec2::new(16., 0.), icon_bg, icon_fg);
+    ui.painter()
+        .with_clip_rect(r.intersect(ui.clip_rect()))
+        .text(
+            center + Vec2::new(32., 0.),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            color,
+        );
+    response
+}
+
+pub(super) fn folder_settings_tool(ui: &mut Ui, active: bool, size: f32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let style = ui.style().interact_selectable(&resp, active);
+    if active || resp.hovered() {
+        ui.painter().rect_filled(r, 6., style.weak_bg_fill);
+    }
+    let fg = if active {
+        desktop::accent(ui)
+    } else if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let bg = if active || resp.hovered() {
+        style.weak_bg_fill
+    } else {
+        ui.visuals().panel_fill
+    };
+    draw_folder_cog_icon(ui.painter(), r.center(), bg, fg, 1.0);
+    resp.on_hover_text("Manage folders").clicked()
+}
+
 pub(super) fn arrow_button(
     ui: &mut Ui,
     right: bool,
@@ -1815,6 +1919,157 @@ impl Lumo {
         if self.prefs.preload && next < self.sequence_len() {
             let _ = self.preview(ui.ctx(), self.sequence_key(next), true);
         }
+    }
+    pub(super) fn open_manage_folders(&mut self) {
+        self.desktop.comics.runtime.managing_folders = true;
+    }
+    pub(super) fn manage_folders_open(&self) -> bool {
+        self.desktop.comics.runtime.managing_folders
+    }
+    pub(super) fn menu_reader_library(&mut self, ui: &mut Ui) {
+        Self::menu_button(ui, "Library", |ui| {
+            for (status, icon, label) in [
+                (0, Icon::Images, "All comics"),
+                (6, Icon::Star, "Favorites"),
+                (1, Icon::Book, "Reading"),
+                (2, Icon::Check, "Completed"),
+                (4, Icon::Plus, "Plan to read"),
+                (3, Icon::Minus, "On hold"),
+                (5, Icon::Close, "Dropped"),
+            ] {
+                let active = self.desktop.shelf
+                    && self.desktop.comics.list.is_empty()
+                    && self.desktop.comics.selected.is_none()
+                    && if self.desktop.starred_only {
+                        status == 6
+                    } else {
+                        self.desktop.shelf_status == status
+                    };
+                if desktop::item(ui, icon, label, 222., active, false).clicked() {
+                    self.desktop.comics.tag.clear();
+                    self.desktop.comics.type_filter = None;
+                    self.desktop.comics.rating_filter = None;
+                    self.desktop.comics.list.clear();
+                    self.desktop.starred_only = status == 6;
+                    self.desktop.shelf_status = if status == 6 { 0 } else { status };
+                    self.desktop.comics.selected = None;
+                    self.desktop.shelf = true;
+                    self.desktop.reader_history = false;
+                    self.desktop.shelf_query.clear();
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if desktop::item(ui, Icon::Plus, "New collection…", 222., false, false).clicked() {
+                self.desktop.comics.runtime.creating_collection = true;
+                self.desktop.comics.runtime.new_collection.clear();
+                self.desktop.comics.runtime.focus_input = true;
+                ui.close();
+            }
+            if menu_custom_item(ui, "Manage folders…", 222., false, |p, c, bg, fg| {
+                draw_folder_cog_icon(p, c, bg, fg, 0.85);
+            })
+            .clicked()
+            {
+                self.desktop.comics.runtime.managing_folders = true;
+                ui.close();
+            }
+            if desktop::item(ui, Icon::Refresh, "Refresh library", 222., false, false).clicked() {
+                self.refresh_library(ui.ctx());
+                ui.close();
+            }
+            ui.separator();
+            if desktop::item(ui, Icon::Sliders, "Advanced search…", 222., false, false).clicked()
+            {
+                self.desktop.shelf = true;
+                self.desktop.comics.selected = None;
+                self.desktop.comics.toggle_advanced();
+                ui.close();
+            }
+            let mut show_hidden = self.desktop.comics.show_hidden;
+            style::option(ui, &mut show_hidden, "Show hidden items", Icon::Focus);
+            if show_hidden != self.desktop.comics.show_hidden {
+                self.toggle_show_hidden();
+                ui.close();
+            }
+        });
+    }
+    pub(super) fn menu_reader_view(&mut self, ui: &mut Ui) {
+        Self::menu_button(ui, "View", |ui| {
+            let is_list = self.desktop.comics.runtime.data.home.list_view;
+            if menu_custom_item(ui, "Grid view", 222., !is_list, |p, c, _, fg| {
+                draw_grid_icon(p, c, fg);
+            })
+            .clicked()
+            {
+                self.desktop.comics.runtime.data.home.list_view = false;
+                self.save_library();
+                ui.close();
+            }
+            if menu_custom_item(ui, "List view", 222., is_list, |p, c, _, fg| {
+                draw_list_icon(p, c, fg);
+            })
+            .clicked()
+            {
+                self.desktop.comics.runtime.data.home.list_view = true;
+                self.save_library();
+                ui.close();
+            }
+            ui.separator();
+            style::option(ui, &mut self.desktop.pages, "Left panel", Icon::Left);
+            style::option(ui, &mut self.desktop.settings, "Right panel", Icon::Right);
+            if !self.desktop.shelf {
+                let mut zen = self.desktop.zen;
+                style::option(ui, &mut zen, "Zen mode (Z)", Icon::Focus);
+                if zen != self.desktop.zen {
+                    self.toggle_zen(ui.ctx());
+                    ui.close();
+                }
+            }
+            if desktop::item(ui, Icon::Max, "Fullscreen", 222., self.fullscreen, false).clicked() {
+                self.do_action(ui.ctx(), Action::Fullscreen);
+                ui.close();
+            }
+            ui.separator();
+            style::submenu(ui, "Sidebar tab", Icon::Book, |ui| {
+                for (i, label) in [(0, "Browse"), (1, "Lists"), (2, "Series")] {
+                    let active = self.desktop.comics.runtime.sidebar_tab == i;
+                    if desktop::item(ui, Icon::Book, label, 180., active, false).clicked() {
+                        self.desktop.comics.runtime.sidebar_tab = i;
+                        self.desktop.pages = true;
+                        self.desktop.reader_history = false;
+                        ui.close();
+                    }
+                }
+            });
+            style::submenu(ui, "Homepage sections", Icon::Sliders, |ui| {
+                let mut changed = false;
+                for (i, label) in [
+                    (0, "Continue reading"),
+                    (1, "Recently added"),
+                    (2, "My collections"),
+                    (3, "Updated series"),
+                ] {
+                    let mut on = !self.desktop.comics.runtime.data.home.disabled[i];
+                    style::option(ui, &mut on, label, Icon::Check);
+                    if on == self.desktop.comics.runtime.data.home.disabled[i] {
+                        self.desktop.comics.runtime.data.home.disabled[i] = !on;
+                        changed = true;
+                    }
+                }
+                ui.separator();
+                if desktop::item(ui, Icon::Undo, "Restore layout", 222., false, false).clicked() {
+                    self.desktop.comics.runtime.data.home.disabled = [false; 4];
+                    self.desktop.comics.runtime.data.home.size = 156;
+                    self.desktop.comics.runtime.data.home.list_view = false;
+                    changed = true;
+                    ui.close();
+                }
+                if changed {
+                    self.save_library();
+                }
+            });
+        });
     }
     pub(super) fn menu_reader(&mut self, ui: &mut Ui) {
         Self::menu_button(ui, "Reader", |ui| {

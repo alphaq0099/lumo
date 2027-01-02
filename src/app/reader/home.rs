@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Home {
     pub(super) activity: BTreeMap<PathBuf, Arrival>,
     batch: u64,
-    list_view: bool,
-    size: u16,
+    pub(super) list_view: bool,
+    pub(super) size: u16,
     sort: usize,
-    disabled: [bool; 4],
+    pub(super) disabled: [bool; 4],
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]

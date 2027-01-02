@@ -1685,16 +1685,19 @@ impl Lumo {
                     self.add_series();
                 }
             }
-            if shelf
-                && tool(
+            if shelf {
+                if reader::folder_settings_tool(ui, self.manage_folders_open(), 30.) {
+                    self.open_manage_folders();
+                }
+                if tool(
                     ui,
                     Icon::Refresh,
                     "Rescan folders and reload covers",
                     false,
                     30.,
-                )
-            {
-                self.refresh_library(ui.ctx());
+                ) {
+                    self.refresh_library(ui.ctx());
+                }
             }
             let left = ui.next_widget_position().x;
             let end = ui.max_rect().right() - 73.;
