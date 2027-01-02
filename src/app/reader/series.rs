@@ -3034,7 +3034,56 @@ impl Lumo {
             );
         }
         if home {
-            paint.rect_filled(banner, radius, Color32::from_black_alpha(162));
+            let base = ui.visuals().extreme_bg_color;
+            let dark = ui.visuals().dark_mode;
+            let key = egui::Id::unique(("hero-grad", dark, base.to_array()));
+            let tex: egui::TextureHandle = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::TextureHandle>(key))
+                .unwrap_or_else(|| {
+                    let stops: &[(f32, u8)] = &[(0., 92), (0.20, 157), (0.65, 205), (1., 250)];
+                    let mut pixels = Vec::with_capacity(64);
+                    for i in 0..64 {
+                        let t = i as f32 / 63.;
+                        let mut alpha = stops[0].1;
+                        for w in stops.windows(2) {
+                            if t >= w[0].0 && t <= w[1].0 {
+                                let k = (t - w[0].0) / (w[1].0 - w[0].0);
+                                alpha = (w[0].1 as f32 + (w[1].1 as f32 - w[0].1 as f32) * k)
+                                    .round() as u8;
+                                break;
+                            }
+                        }
+                        let c = if i >= 60 && dark {
+                            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
+                        } else if dark {
+                            let mix = (t - 0.55).max(0.) / 0.45;
+                            let r = (9. + (base.r() as f32 - 9.) * mix).round() as u8;
+                            let g = (16. + (base.g() as f32 - 16.) * mix).round() as u8;
+                            let b = (30. + (base.b() as f32 - 30.) * mix).round() as u8;
+                            Color32::from_rgba_unmultiplied(r, g, b, alpha)
+                        } else {
+                            Color32::from_rgba_unmultiplied(9, 16, 30, alpha)
+                        };
+                        pixels.push(c);
+                    }
+                    let img = egui::ColorImage::new([1, 64], pixels);
+                    let handle =
+                        ui.ctx()
+                            .load_texture("hero-home-grad", img, egui::TextureOptions::LINEAR);
+                    ui.ctx().data_mut(|d| d.insert_temp(key, handle.clone()));
+                    handle
+                });
+            paint.add(
+                egui::epaint::RectShape::filled(banner, radius, Color32::WHITE)
+                    .with_texture(tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))),
+            );
+            paint.rect_stroke(
+                banner,
+                radius,
+                ui.visuals().window_stroke,
+                egui::StrokeKind::Inside,
+            );
         } else {
             let mut mesh = egui::Mesh::default();
             let base = ui.visuals().extreme_bg_color;

@@ -241,7 +241,6 @@ pub(super) fn draw_card_progress(
     card: Rect,
     stats: Option<(usize, usize)>,
     accent: Color32,
-    bottom_radius: u8,
 ) {
     let Some((read, total)) = stats else { return };
     if total == 0 || read == 0 {
@@ -250,27 +249,23 @@ pub(super) fn draw_card_progress(
     let frac = (read as f32 / total as f32).clamp(0., 1.);
     let done = read >= total;
     let h = 3.;
-    let radius = egui::CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: bottom_radius,
-        se: bottom_radius,
-    };
-    let track = Rect::from_min_max(Pos2::new(card.left(), card.bottom() - h), card.max);
-    painter.rect_filled(track, radius, Color32::from_black_alpha(150));
-    let fill_radius = egui::CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: bottom_radius,
-        se: if frac >= 0.99 { bottom_radius } else { 0 },
-    };
+    let inset_x = 9.;
+    let inset_bottom = 5.;
+    if card.width() <= inset_x * 2. + 4. {
+        return;
+    }
+    let track = Rect::from_min_max(
+        Pos2::new(card.left() + inset_x, card.bottom() - inset_bottom - h),
+        Pos2::new(card.right() - inset_x, card.bottom() - inset_bottom),
+    );
+    painter.rect_filled(track, h * 0.5, Color32::from_white_alpha(28));
     let fill = Rect::from_min_max(
         track.min,
-        Pos2::new(track.left() + track.width() * frac, track.bottom()),
+        Pos2::new(track.left() + (track.width() * frac).max(h), track.bottom()),
     );
     painter.rect_filled(
         fill,
-        fill_radius,
+        h * 0.5,
         if done {
             Color32::from_rgb(56, 211, 132)
         } else {
@@ -1286,7 +1281,7 @@ impl Lumo {
                                             egui::FontId::proportional(11.),
                                             ui.visuals().weak_text_color(),
                                         );
-                                        draw_card_progress(ui.painter(), r, stats, accent, 5);
+                                        draw_card_progress(ui.painter(), r, stats, accent);
                                         if row.on_hover_text(series_name(&folder)).clicked() {
                                             self.desktop.comics.selected = Some(folder);
                                             self.desktop.shelf_query.clear();

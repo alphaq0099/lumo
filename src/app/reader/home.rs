@@ -223,7 +223,7 @@ impl Lumo {
                             ),
                         );
                     }
-                    draw_card_progress(ui.painter(), r, tile.progress, accent, 8);
+                    draw_card_progress(ui.painter(), r, tile.progress, accent);
                     let x = if tile.folder.is_some() { 68. } else { 79. };
                     let mut job = egui::text::LayoutJob::simple(
                         tile.label.clone(),
@@ -1064,7 +1064,7 @@ impl Lumo {
         let stats = lib.series_pages(ids);
         let book = lib.book(p);
         let base = ui.scope_id().with(p);
-        let y = if list { r.center().y } else { r.bottom() - 18. };
+        let y = if list { r.center().y } else { r.bottom() - 21. };
         let dots = Rect::from_center_size(Pos2::new(r.right() - 18., y), Vec2::splat(26.));
         let star = dots.translate(Vec2::new(-28., 0.));
         let hit = ui.interact(r, base, Sense::click());
@@ -1104,7 +1104,7 @@ impl Lumo {
             Rect::from_min_max(r.min + Vec2::splat(5.), r.max - Vec2::new(5., 58.))
         };
         let _ = self.home_cover(ui, id, cover);
-        draw_card_progress(paint, r, stats, accent, 8);
+        draw_card_progress(paint, r, stats, accent);
         if is_hidden && !list {
             let pill = Rect::from_min_size(cover.min + Vec2::splat(6.), Vec2::new(48., 19.));
             paint.rect_filled(pill, 4., Color32::from_black_alpha(190));
