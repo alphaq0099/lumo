@@ -310,6 +310,9 @@ pub(super) struct Runtime {
     pub(super) advanced_open: bool,
     pub(super) adv_show_all_tags: bool,
     pub(super) adv_focus: bool,
+    pub(super) sidebar_tab: usize,
+    pub(super) carousel_idx: usize,
+    pub(super) managing_folders: bool,
 }
 #[derive(Default, Debug)]
 struct Info {
@@ -772,7 +775,7 @@ impl Lumo {
             return;
         };
         let path = d.path.clone();
-        let Some(folder) = series_folder(&path).map(Path::to_owned) else {
+        let Some(folder) = self.desktop.comics.series_key(&path) else {
             return;
         };
         let layout = Layout::current(self);
@@ -832,7 +835,7 @@ impl Lumo {
             return false;
         };
         let path = d.path.clone();
-        let Some(folder) = series_folder(&path).map(Path::to_owned) else {
+        let Some(folder) = self.desktop.comics.series_key(&path) else {
             return false;
         };
         let same = self
@@ -913,7 +916,7 @@ impl Lumo {
         let lib = &self.desktop.comics;
         let p = lib.paths.get(k.1)?;
         if k.0 == usize::MAX {
-            Some(lib.cover(series_folder(p)?, k.1))
+            Some(lib.cover(&lib.series_key(p)?, k.1))
         } else {
             Some((p.clone(), lib.mark(k.1).thumb))
         }
@@ -973,8 +976,8 @@ impl Lumo {
             history.extend(lib.runtime.data.last.clone());
         }
         history.retain(|p| {
-            series_folder(p).is_some_and(|f| {
-                lib.groups.contains_key(f) && (lib.show_hidden || !lib.is_hidden(f))
+            lib.series_key(p).is_some_and(|f| {
+                lib.groups.contains_key(&f) && (lib.show_hidden || !lib.is_hidden(&f))
             })
         });
         if history.is_empty() {
@@ -989,7 +992,12 @@ impl Lumo {
                     let Some(i) = lib.paths.iter().position(|p| p == &path) else {
                         continue;
                     };
-                    let name = series_folder(&path).map(series_name).unwrap_or_default();
+                    let name = lib
+                        .series_key(&path)
+                        .as_deref()
+                        .map(series_name)
+                        .unwrap_or_default()
+                        .to_owned();
                     let mark = lib.mark(i);
                     let mut chapter = lib.chapter_label(i);
                     if mark.count > 0 {
@@ -1078,6 +1086,294 @@ impl Lumo {
     }
     pub(super) fn reader_modals(&mut self, ctx: &egui::Context) {
         let mut dirty = false;
+        if self.desktop.comics.runtime.managing_folders {
+            let roots: Vec<PathBuf> = self.desktop.comics.folders.iter().cloned().collect();
+            let mut action: Option<(PathBuf, &str)> = None;
+            let mut add_folder = false;
+            let close = Self::modal_shell(
+                ctx,
+                "manage-folders-modal",
+                "Manage folders",
+                Some("Add, hide, remove, or mark folders containing standalone oneshots"),
+                680.,
+                |_| {},
+                |ui, w| {
+                    if roots.is_empty() {
+                        let (er, _) = ui.allocate_exact_size(Vec2::new(w, 120.), Sense::hover());
+                        ui.painter().text(
+                            er.center(),
+                            Align2::CENTER_CENTER,
+                            "No library folders added yet. Click '+ Add folder…' below to start.",
+                            egui::FontId::proportional(13.),
+                            ui.visuals().weak_text_color(),
+                        );
+                        return;
+                    }
+                    {
+                        let scroll = &mut ui.spacing_mut().scroll;
+                        scroll.floating = false;
+                        scroll.bar_width = 5.;
+                        scroll.bar_inner_margin = 6.;
+                        scroll.bar_outer_margin = 0.;
+                        scroll.dormant_background_opacity = 0.;
+                        scroll.dormant_handle_opacity = 0.25;
+                    }
+                    let max_h = (ctx.content_rect().height() * 0.52).clamp(160., 380.);
+                    egui::ScrollArea::vertical()
+                        .id_salt("manage-folders-list")
+                        .max_height(max_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width((w - 14.).max(200.));
+                            ui.spacing_mut().item_spacing.y = 8.;
+                            let accent = desktop::accent(ui);
+                            for root in &roots {
+                                let lib = &self.desktop.comics;
+                                let is_oneshot = lib.is_oneshot_root(root);
+                                let is_hidden = lib.hidden.contains(root);
+                                let entries_n = lib
+                                    .groups
+                                    .keys()
+                                    .filter(|k| k.starts_with(root))
+                                    .count();
+                                let files_n =
+                                    lib.paths.iter().filter(|p| p.starts_with(root)).count();
+                                let size_cache_id = egui::Id::unique(("folder-bytes", root));
+                                let bytes: u64 = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<(usize, u64)>(size_cache_id))
+                                    .filter(|(n, _)| *n == files_n)
+                                    .map(|(_, b)| b)
+                                    .unwrap_or_else(|| {
+                                        let b: u64 = lib
+                                            .paths
+                                            .iter()
+                                            .filter(|p| p.starts_with(root))
+                                            .map(|p| {
+                                                lib.runtime
+                                                    .metadata
+                                                    .get(p)
+                                                    .map(|m| m.bytes)
+                                                    .filter(|&v| v > 0)
+                                                    .unwrap_or_else(|| {
+                                                        std::fs::metadata(p).map_or(0, |m| m.len())
+                                                    })
+                                            })
+                                            .sum();
+                                        ui.ctx()
+                                            .data_mut(|d| d.insert_temp(size_cache_id, (files_n, b)));
+                                        b
+                                    });
+                                let size_txt = if bytes >= 1024 * 1024 * 1024 {
+                                    format!("{:.1} GB", bytes as f64 / 1073741824.)
+                                } else if bytes >= 1024 * 1024 {
+                                    format!("{:.1} MB", bytes as f64 / 1048576.)
+                                } else if bytes > 0 {
+                                    format!("{:.0} KB", bytes as f64 / 1024.)
+                                } else {
+                                    format!("{files_n} files")
+                                };
+                                egui::Frame::NONE
+                                    .fill(ui.visuals().faint_bg_color)
+                                    .stroke(ui.visuals().window_stroke)
+                                    .corner_radius(9.)
+                                    .inner_margin(egui::Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width((w - 38.).max(180.));
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.;
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(series_name(root))
+                                                            .family(desktop::heading_font())
+                                                            .size(14.)
+                                                            .strong(),
+                                                    );
+                                                    if is_hidden {
+                                                        ui.label(
+                                                            RichText::new("Hidden")
+                                                                .size(11.)
+                                                                .color(accent),
+                                                        );
+                                                    }
+                                                });
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(root.display().to_string())
+                                                            .size(11.5)
+                                                            .color(ui.visuals().weak_text_color()),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{entries_n} {} · {files_n} archive{} · {size_txt}",
+                                                        if is_oneshot { "oneshots" } else { "series" },
+                                                        if files_n == 1 { "" } else { "s" }
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(ui.visuals().weak_text_color()),
+                                                );
+                                            });
+                                        });
+                                        ui.add_space(6.);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.;
+                                            egui::Frame::NONE
+                                                .fill(ui.visuals().extreme_bg_color)
+                                                .stroke(ui.visuals().window_stroke)
+                                                .corner_radius(7.)
+                                                .inner_margin(egui::Margin::same(2))
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 2.;
+                                                    if pill_segment(
+                                                        ui,
+                                                        None,
+                                                        "Series",
+                                                        58.,
+                                                        22.,
+                                                        !is_oneshot,
+                                                    )
+                                                    .clicked()
+                                                        && is_oneshot
+                                                    {
+                                                        action = Some((root.clone(), "series"));
+                                                    }
+                                                    if pill_segment(
+                                                        ui,
+                                                        None,
+                                                        "Oneshot folder",
+                                                        104.,
+                                                        22.,
+                                                        is_oneshot,
+                                                    )
+                                                    .clicked()
+                                                        && !is_oneshot
+                                                    {
+                                                        action = Some((root.clone(), "oneshot"));
+                                                    }
+                                                });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.;
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Remove").size(12.).color(
+                                                                    Color32::from_rgb(248, 113, 113),
+                                                                ),
+                                                            )
+                                                            .min_size(Vec2::new(66., 26.))
+                                                            .corner_radius(6.),
+                                                        )
+                                                        .on_hover_text("Remove from library (keeps files on disk)")
+                                                        .clicked()
+                                                    {
+                                                        action = Some((root.clone(), "remove"));
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(if is_hidden {
+                                                                    "Unhide"
+                                                                } else {
+                                                                    "Hide"
+                                                                })
+                                                                .size(12.),
+                                                            )
+                                                            .min_size(Vec2::new(58., 26.))
+                                                            .corner_radius(6.),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action = Some((root.clone(), "hide"));
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Rescan").size(12.),
+                                                            )
+                                                            .min_size(Vec2::new(62., 26.))
+                                                            .corner_radius(6.),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action = Some((root.clone(), "rescan"));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                            }
+                        });
+                },
+                |ui| {
+                    let mut done = false;
+                    let accent = desktop::accent(ui);
+                    let ink = accent_ink(accent);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("+ Add folder…").size(12.5))
+                                    .min_size(Vec2::new(116., 30.))
+                                    .corner_radius(7.),
+                            )
+                            .clicked()
+                        {
+                            add_folder = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Done").size(12.5).strong().color(ink),
+                                    )
+                                    .fill(accent)
+                                    .min_size(Vec2::new(82., 30.))
+                                    .corner_radius(7.),
+                                )
+                                .clicked()
+                            {
+                                done = true;
+                            }
+                        });
+                    });
+                    done
+                },
+            );
+            if add_folder {
+                self.add_series();
+            }
+            if let Some((root, cmd)) = action {
+                match cmd {
+                    "series" => {
+                        self.desktop.comics.set_oneshot_mode(root, false);
+                        self.save_library();
+                    }
+                    "oneshot" => {
+                        self.desktop.comics.set_oneshot_mode(root, true);
+                        self.save_library();
+                    }
+                    "hide" => {
+                        let hide = !self.desktop.comics.hidden.contains(&root);
+                        self.set_hidden(root, hide);
+                    }
+                    "rescan" => {
+                        self.refresh_library(ctx);
+                    }
+                    "remove" => {
+                        self.desktop.comics.remove_root(&root);
+                        self.save_library();
+                    }
+                    _ => {}
+                }
+            }
+            if close {
+                self.desktop.comics.runtime.managing_folders = false;
+            }
+        }
         if let Some(folder) = self.desktop.comics.runtime.editing_tags.clone() {
             let focus = std::mem::take(&mut self.desktop.comics.runtime.focus_input);
             let series_title = series_name(&folder).to_owned();
@@ -3056,6 +3352,54 @@ impl Lumo {
                     self.desktop.comics.runtime.filter = 0;
                     self.desktop.shelf_query.clear();
                 }
+                let reading_n = self.desktop.comics.reading_folders().len();
+                if reading_n > 1 {
+                    let mut idx = self.desktop.comics.runtime.carousel_idx.min(reading_n - 1);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("›").size(15.))
+                                    .min_size(Vec2::splat(26.))
+                                    .corner_radius(6.),
+                            )
+                            .on_hover_text("Next reading series")
+                            .clicked()
+                        {
+                            idx = (idx + 1) % reading_n;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("‹").size(15.))
+                                    .min_size(Vec2::splat(26.))
+                                    .corner_radius(6.),
+                            )
+                            .on_hover_text("Previous reading series")
+                            .clicked()
+                        {
+                            idx = (idx + reading_n - 1) % reading_n;
+                        }
+                        ui.add_space(4.);
+                        for dot in (0..reading_n.min(8)).rev() {
+                            let active = dot == idx;
+                            let sz = Vec2::new(if active { 16. } else { 6. }, 6.);
+                            let (dr, resp) = ui.allocate_exact_size(sz, Sense::click());
+                            ui.painter().rect_filled(
+                                dr,
+                                3.,
+                                if active {
+                                    accent
+                                } else {
+                                    Color32::from_white_alpha(if resp.hovered() { 180 } else { 95 })
+                                },
+                            );
+                            if resp.clicked() {
+                                idx = dot;
+                            }
+                        }
+                    });
+                    self.desktop.comics.runtime.carousel_idx = idx;
+                }
             } else {
                 if full > 355. {
                     let star = self.desktop.comics.stars.contains(folder);
@@ -4130,15 +4474,44 @@ impl Library {
         let p = &self.paths[i];
         label(p, self.runtime.metadata.get(p)).2
     }
+    #[cfg(test)]
     pub(super) fn last_folder(&self) -> Option<PathBuf> {
         self.runtime
             .data
             .last
             .iter()
             .chain(self.runtime.data.history.iter())
-            .filter_map(|p| series_folder(p))
-            .find(|f| self.groups.contains_key(*f) && !self.is_hidden(f))
-            .map(Path::to_owned)
+            .filter_map(|p| self.series_key(p))
+            .find(|f| self.groups.contains_key(f) && !self.is_hidden(f))
+    }
+    pub(super) fn reading_folders(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for p in self
+            .runtime
+            .data
+            .last
+            .iter()
+            .chain(self.runtime.data.history.iter())
+        {
+            if let Some(f) = self.series_key(p)
+                && self.groups.contains_key(&f)
+                && !self.is_hidden(&f)
+                && self.book(&f).status == 1
+                && seen.insert(f.clone())
+            {
+                out.push(f);
+            }
+        }
+        let mut extra: Vec<_> = self
+            .groups
+            .keys()
+            .filter(|f| !self.is_hidden(f) && self.book(f).status == 1 && !seen.contains(*f))
+            .cloned()
+            .collect();
+        extra.sort_by(|a, b| nat_cmp(series_name(a), series_name(b)));
+        out.extend(extra);
+        out
     }
 }
 impl Lumo {
@@ -4406,4 +4779,70 @@ fn title_word_suggestions_rank_prefixes_and_dedup() {
     assert!(title_word_suggestions(&titles, "   ").is_empty());
     // Exact match word itself is omitted
     assert!(!title_word_suggestions(&titles, "maou").contains(&"Maou".into()));
+}
+
+#[test]
+fn oneshot_folder_mode_and_reading_carousel() {
+    let mut lib = Library::default();
+    let root = PathBuf::from("Manga/Oneshots");
+    lib.folders.insert(root.clone());
+    let a = root.join("Story One.cbz");
+    let b = root.join("Story Two.cbz");
+    lib.index(a.clone());
+    lib.index(b.clone());
+    assert_eq!(lib.groups.len(), 1);
+    assert!(lib.groups.contains_key(&root));
+    assert_eq!(lib.can_split_oneshot(&root), Some(root.clone()));
+
+    lib.set_oneshot_mode(root.clone(), true);
+    assert_eq!(lib.groups.len(), 2);
+    assert!(lib.groups.contains_key(&a));
+    assert!(lib.groups.contains_key(&b));
+    assert_eq!(series_name(&a), "Story One");
+    assert_eq!(lib.book(&a).media_type, 3);
+    assert_eq!(lib.can_split_oneshot(&a), None);
+
+    // Persistence round-trip
+    let saved = lib.serialize();
+    let mut reloaded = Library::default();
+    reloaded.parse(&saved);
+    assert!(reloaded.is_oneshot_root(&root));
+    reloaded.index(a.clone());
+    reloaded.index(b.clone());
+    assert_eq!(reloaded.groups.len(), 2);
+
+    // Reading carousel includes only Reading-status visible entries, ordered by history
+    reloaded
+        .runtime
+        .data
+        .series
+        .entry(a.clone())
+        .or_default()
+        .status = 1;
+    reloaded
+        .runtime
+        .data
+        .series
+        .entry(b.clone())
+        .or_default()
+        .status = 1;
+    reloaded.runtime.data.history = vec![b.clone(), a.clone()];
+    assert_eq!(reloaded.reading_folders(), vec![b.clone(), a.clone()]);
+
+    reloaded.hidden.insert(b.clone());
+    assert_eq!(reloaded.reading_folders(), vec![a.clone()]);
+
+    reloaded
+        .runtime
+        .data
+        .series
+        .entry(a.clone())
+        .or_default()
+        .status = 2;
+    assert!(reloaded.reading_folders().is_empty());
+
+    // Switching back merges again
+    reloaded.set_oneshot_mode(root.clone(), false);
+    assert_eq!(reloaded.groups.len(), 1);
+    assert!(reloaded.groups.contains_key(&root));
 }

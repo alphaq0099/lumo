@@ -1124,6 +1124,15 @@ impl Lumo {
                     }
                 });
                 ui.separator();
+                if reading {
+                    let scroll = &mut ui.spacing_mut().scroll;
+                    scroll.floating = false;
+                    scroll.bar_width = 4.;
+                    scroll.bar_inner_margin = 4.;
+                    scroll.bar_outer_margin = 0.;
+                    scroll.dormant_background_opacity = 0.;
+                    scroll.dormant_handle_opacity = 0.25;
+                }
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.;
                     ui.visuals_mut().disabled_alpha = 0.78;

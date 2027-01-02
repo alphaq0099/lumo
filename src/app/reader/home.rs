@@ -81,6 +81,7 @@ struct Tile {
     caption: String,
     ids: Vec<usize>,
     folder: Option<PathBuf>,
+    progress: Option<(usize, usize)>,
 }
 
 impl Lumo {
@@ -113,9 +114,9 @@ impl Lumo {
             self.save_library();
         }
     }
-    fn home_cover(&mut self, ui: &Ui, id: usize, r: Rect) {
+    fn home_cover(&mut self, ui: &Ui, id: usize, r: Rect) -> Rect {
         if !ui.is_rect_visible(r) {
-            return;
+            return r;
         }
         let p = ui.painter();
         p.rect_filled(r, 5., ui.visuals().extreme_bg_color);
@@ -128,6 +129,7 @@ impl Lumo {
                 egui::epaint::RectShape::filled(dst, 4., Color32::WHITE)
                     .with_texture(t.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))),
             );
+            dst
         } else {
             desktop::glyph(
                 ui,
@@ -136,89 +138,155 @@ impl Lumo {
                 18.,
                 ui.visuals().weak_text_color(),
             );
+            r
         }
     }
     fn home_strip(&mut self, ui: &mut Ui, title: &str, tiles: Vec<Tile>) {
         if tiles.is_empty() {
             return;
         }
-        heading(ui, title, tiles.len());
-        egui::ScrollArea::horizontal()
-            .id_salt(title)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.;
-                    for tile in tiles {
-                        let (r, res) = ui.allocate_exact_size(Vec2::new(224., 88.), Sense::click());
-                        if !ui.is_rect_visible(r) {
-                            continue;
-                        }
-                        let hover = res.hovered();
-                        ui.painter().rect_filled(
-                            r,
-                            8.,
-                            if hover {
-                                ui.visuals().widgets.hovered.weak_bg_fill
-                            } else {
-                                ui.visuals().widgets.inactive.weak_bg_fill
-                            },
-                        );
-                        ui.painter().rect_stroke(
-                            r,
-                            8.,
-                            if hover {
-                                egui::Stroke::new(1., desktop::accent(ui))
-                            } else {
-                                ui.visuals().window_stroke
-                            },
-                            egui::StrokeKind::Inside,
-                        );
-                        for (j, &id) in tile.ids.iter().enumerate().rev() {
-                            self.home_cover(
-                                ui,
-                                id,
-                                Rect::from_min_size(
-                                    r.min + Vec2::new(8. + j as f32 * 6., 8.),
-                                    Vec2::new(50., 72.),
-                                ),
-                            );
-                        }
-                        let x = if tile.folder.is_some() { 68. } else { 79. };
-                        let mut job = egui::text::LayoutJob::simple(
-                            tile.label.clone(),
-                            egui::FontId::new(14., desktop::heading_font()),
-                            ui.visuals().text_color(),
-                            r.width() - x - 9.,
-                        );
-                        job.wrap.max_rows = 2;
-                        ui.painter().galley(
-                            r.min + Vec2::new(x, 14.),
-                            ui.painter().layout_job(job),
-                            ui.visuals().text_color(),
-                        );
-                        ui.painter().text(
-                            r.min + Vec2::new(x, 57.),
-                            Align2::LEFT_TOP,
-                            &tile.caption,
-                            egui::FontId::proportional(12.),
-                            if title == "Updated series" {
-                                desktop::accent(ui)
-                            } else {
-                                ui.visuals().weak_text_color()
-                            },
-                        );
-                        if res.on_hover_text(&tile.label).clicked() {
-                            if let Some(folder) = tile.folder {
-                                self.desktop.comics.selected = Some(folder);
-                            } else {
-                                self.desktop.comics.tag.clear();
-                                self.desktop.comics.list = tile.label;
-                            }
-                        }
+        let view_w = ui.available_width();
+        let card_w = 224.;
+        let gap = 10.;
+        let total_w = tiles.len() as f32 * card_w + (tiles.len().saturating_sub(1)) as f32 * gap;
+        let max_scroll = (total_w - view_w).max(0.);
+        let scroll_id = egui::Id::unique(("strip-scroll", title));
+        let mut cur_x = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(scroll_id))
+            .unwrap_or(0.)
+            .clamp(0., max_scroll);
+        let mut apply_x = None;
+        let step = ((view_w / (card_w + gap)).floor().max(1.) * (card_w + gap)).max(card_w + gap);
+
+        ui.horizontal(|ui| {
+            heading(ui, title, tiles.len());
+            if max_scroll > 1. {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    let next_en = cur_x + 1. < max_scroll;
+                    let prev_en = cur_x > 1.;
+                    if ui
+                        .add_enabled(
+                            next_en,
+                            egui::Button::new(RichText::new("›").size(15.))
+                                .min_size(Vec2::splat(24.))
+                                .corner_radius(6.),
+                        )
+                        .on_hover_text("Scroll right")
+                        .clicked()
+                    {
+                        cur_x = (cur_x + step).min(max_scroll);
+                        apply_x = Some(cur_x);
+                    }
+                    if ui
+                        .add_enabled(
+                            prev_en,
+                            egui::Button::new(RichText::new("‹").size(15.))
+                                .min_size(Vec2::splat(24.))
+                                .corner_radius(6.),
+                        )
+                        .on_hover_text("Scroll left")
+                        .clicked()
+                    {
+                        cur_x = (cur_x - step).max(0.);
+                        apply_x = Some(cur_x);
                     }
                 });
+            }
+        });
+        let mut area = egui::ScrollArea::horizontal()
+            .id_salt(title)
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(x) = apply_x {
+            area = area.horizontal_scroll_offset(x);
+        }
+        let accent = desktop::accent(ui);
+        let out = area.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for tile in tiles {
+                    let (r, res) = ui.allocate_exact_size(Vec2::new(card_w, 88.), Sense::click());
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
+                    let hover = res.hovered();
+                    ui.painter().rect_filled(
+                        r,
+                        8.,
+                        if hover {
+                            ui.visuals().widgets.hovered.weak_bg_fill
+                        } else {
+                            ui.visuals().widgets.inactive.weak_bg_fill
+                        },
+                    );
+                    ui.painter().rect_stroke(
+                        r,
+                        8.,
+                        if hover {
+                            egui::Stroke::new(1., accent)
+                        } else {
+                            ui.visuals().window_stroke
+                        },
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut front_dst = None;
+                    for (j, &id) in tile.ids.iter().enumerate().rev() {
+                        let dst = self.home_cover(
+                            ui,
+                            id,
+                            Rect::from_min_size(
+                                r.min + Vec2::new(8. + j as f32 * 6., 8.),
+                                Vec2::new(50., 72.),
+                            ),
+                        );
+                        if j == 0 {
+                            front_dst = Some(dst);
+                        }
+                    }
+                    if let Some(dst) = front_dst {
+                        draw_card_progress(ui.painter(), dst, tile.progress, accent);
+                    }
+                    let x = if tile.folder.is_some() { 68. } else { 79. };
+                    let mut job = egui::text::LayoutJob::simple(
+                        tile.label.clone(),
+                        egui::FontId::new(14., desktop::heading_font()),
+                        ui.visuals().text_color(),
+                        r.width() - x - 9.,
+                    );
+                    job.wrap.max_rows = 2;
+                    ui.painter().galley(
+                        r.min + Vec2::new(x, 14.),
+                        ui.painter().layout_job(job),
+                        ui.visuals().text_color(),
+                    );
+                    ui.painter().text(
+                        r.min + Vec2::new(x, 57.),
+                        Align2::LEFT_TOP,
+                        &tile.caption,
+                        egui::FontId::proportional(12.),
+                        if title == "Updated series" {
+                            accent
+                        } else {
+                            ui.visuals().weak_text_color()
+                        },
+                    );
+                    if res.on_hover_text(&tile.label).clicked() {
+                        if let Some(folder) = tile.folder {
+                            self.desktop.comics.selected = Some(folder);
+                        } else {
+                            self.desktop.comics.tag.clear();
+                            self.desktop.comics.list = tile.label;
+                        }
+                    }
+                }
             });
+        });
+        let saved_x = apply_x
+            .unwrap_or_else(|| out.state.clamped_offset().x)
+            .clamp(0., max_scroll);
+        ui.ctx().data_mut(|d| d.insert_temp(scroll_id, saved_x));
         ui.add_space(13.);
     }
 
@@ -692,15 +760,20 @@ impl Lumo {
                     })
                     .show(ui, |ui| {
                         if main {
-                            if !disabled[0]
-                                && let Some(folder) = self.desktop.comics.last_folder()
-                            {
-                                let ids = self.desktop.comics.chapters(&folder);
-                                if !ids.is_empty() {
-                                    heading(ui, "Continue reading", 0);
-                                    self.desktop.comics.fetch_info(&ids, ui.ctx());
-                                    self.hero(ui, &folder, &ids, true);
-                                    ui.add_space(14.);
+                            if !disabled[0] {
+                                let reading = self.desktop.comics.reading_folders();
+                                if !reading.is_empty() {
+                                    let n = reading.len();
+                                    let idx = self.desktop.comics.runtime.carousel_idx.min(n - 1);
+                                    self.desktop.comics.runtime.carousel_idx = idx;
+                                    let folder = reading[idx].clone();
+                                    let ids = self.desktop.comics.chapters(&folder);
+                                    if !ids.is_empty() {
+                                        heading(ui, "Continue reading", if n > 1 { n } else { 0 });
+                                        self.desktop.comics.fetch_info(&ids, ui.ctx());
+                                        self.hero(ui, &folder, &ids, true);
+                                        ui.add_space(14.);
+                                    }
                                 }
                             }
                             for updated in [false, true] {
@@ -712,6 +785,7 @@ impl Lumo {
                                             caption: format!("{} series", ids.len()),
                                             ids: ids.iter().take(3).copied().collect(),
                                             folder: None,
+                                            progress: None,
                                         })
                                         .collect();
                                     self.home_strip(ui, "My collections", cards);
@@ -751,6 +825,7 @@ impl Lumo {
                                             ),
                                             ids: vec![ids[0]],
                                             folder: Some(p.clone()),
+                                            progress: lib.series_pages(ids),
                                         }
                                     })
                                     .collect();
@@ -1052,7 +1127,8 @@ impl Lumo {
         } else {
             Rect::from_min_max(r.min + Vec2::splat(5.), r.max - Vec2::new(5., 58.))
         };
-        self.home_cover(ui, id, cover);
+        let cover_dst = self.home_cover(ui, id, cover);
+        draw_card_progress(paint, cover_dst, stats, accent);
         if is_hidden && !list {
             let pill = Rect::from_min_size(cover.min + Vec2::splat(6.), Vec2::new(48., 19.));
             paint.rect_filled(pill, 4., Color32::from_black_alpha(190));
